@@ -40,7 +40,15 @@ const config: ServerConfig = {
   systemdRunExecutable: process.env.JARVIS_SYSTEMD_RUN_EXECUTABLE || 'systemd-run',
   maxJsonLineBytes: positiveInteger(process.env.JARVIS_MAX_JSON_LINE_BYTES, 1024 * 1024, 'JARVIS_MAX_JSON_LINE_BYTES'),
   maxStderrChunkBytes: positiveInteger(process.env.JARVIS_MAX_STDERR_CHUNK_BYTES, 64 * 1024, 'JARVIS_MAX_STDERR_CHUNK_BYTES'),
+  quickChatReadableDirs: pathList(process.env.JARVIS_QUICK_CHAT_READABLE_DIRS, ['.copilot/skills', '.agents/skills', '.claude/skills']),
+  quickChatInstructionDirs: pathList(process.env.JARVIS_QUICK_CHAT_INSTRUCTION_DIRS, ['.copilot/instructions']),
+  quickChatClaudeSkillsDir: resolve(process.env.JARVIS_QUICK_CHAT_CLAUDE_SKILLS_DIR || join(homedir(), '.claude/skills')),
 };
+
+function pathList(value: string | undefined, homeRelativeDefaults: string[]): string[] {
+  return value === undefined ? homeRelativeDefaults.map((path) => join(homedir(), path))
+    : value.split(':').filter(Boolean).map((path) => resolve(path));
+}
 
 const app = await createApp(config);
 await app.listen({ host: config.host, port: config.port });

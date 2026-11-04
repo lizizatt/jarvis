@@ -1,10 +1,13 @@
 export type TaskState = 'starting' | 'running' | 'stopping' | 'completed' | 'failed' | 'stopped' | 'interrupted';
 
+export type RepositoryKind = 'checkout' | 'quick';
+
 export interface Repository {
   id: string;
   name: string;
   path: string;
   defaultBranch: string | null;
+  kind?: RepositoryKind;
   createdAt: string;
   updatedAt: string;
 }
@@ -53,6 +56,9 @@ export interface ServerConfig {
   systemdRunExecutable?: string;
   maxJsonLineBytes: number;
   maxStderrChunkBytes: number;
+  quickChatReadableDirs?: string[];
+  quickChatInstructionDirs?: string[];
+  quickChatClaudeSkillsDir?: string;
 }
 
 export const ACTIVE_TASK_STATES: TaskState[] = ['starting', 'running', 'stopping'];

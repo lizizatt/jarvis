@@ -3,7 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { PushSubscription } from 'web-push';
 import type { ApprovalRule } from './approval-policy.js';
-import { ACTIVE_TASK_STATES, type Repository, type Task, type TaskEvent, type TaskState } from './types.js';
+import { ACTIVE_TASK_STATES, type Repository, type RepositoryKind, type Task, type TaskEvent, type TaskState } from './types.js';
 
 const migrations = [
   `
@@ -67,10 +67,11 @@ const migrations = [
      created_at TEXT NOT NULL,
      UNIQUE(task_id, kind, access, pattern)
    );`,
+  `ALTER TABLE repositories ADD COLUMN kind TEXT NOT NULL DEFAULT 'checkout' CHECK (kind IN ('checkout', 'quick'));`,
 ];
 
 interface RepositoryRow {
-  id: string; name: string; path: string; default_branch: string | null;
+  id: string; name: string; path: string; default_branch: string | null; kind: RepositoryKind;
   created_at: string; updated_at: string;
 }
 
@@ -107,8 +108,9 @@ export class Store {
 
   close(): void { this.db.close(); }
 
-  listRepositories(): Repository[] {
-    return (this.db.prepare('SELECT * FROM repositories ORDER BY name').all() as RepositoryRow[]).map(mapRepository);
+  listRepositories(kind: RepositoryKind = 'checkout'): Repository[] {
+    const order = kind === 'quick' ? 'created_at DESC' : 'name';
+    return (this.db.prepare(`SELECT * FROM repositories WHERE kind = ? ORDER BY ${order}`).all(kind) as RepositoryRow[]).map(mapRepository);
   }
 
   getRepository(id: string): Repository | undefined {
@@ -118,8 +120,9 @@ export class Store {
 
   insertRepository(repository: Repository): Repository {
     this.db.prepare(`INSERT INTO repositories
-      (id, name, path, default_branch, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`)
-      .run(repository.id, repository.name, repository.path, repository.defaultBranch, repository.createdAt, repository.updatedAt);
+      (id, name, path, default_branch, kind, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      .run(repository.id, repository.name, repository.path, repository.defaultBranch, repository.kind ?? 'checkout',
+        repository.createdAt, repository.updatedAt);
     return repository;
   }
 
@@ -313,7 +316,7 @@ function mapTerminal(row: TerminalRow): TerminalRecord {
 }
 
 function mapRepository(row: RepositoryRow): Repository {
-  return { id: row.id, name: row.name, path: row.path, defaultBranch: row.default_branch,
+  return { id: row.id, name: row.name, path: row.path, defaultBranch: row.default_branch, kind: row.kind,
     createdAt: row.created_at, updatedAt: row.updated_at };
 }
 

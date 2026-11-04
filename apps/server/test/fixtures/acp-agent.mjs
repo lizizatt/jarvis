@@ -48,7 +48,7 @@ function file(kind, path) {
 
 async function runPrompt(sessionId, text) {
   for (const line of text.split('\n')) {
-    const [directive, ...rest] = line.trim().split(' ');
+    const [directive, ...rest] = line.trim().replaceAll('$CWD', process.cwd()).split(' ');
     const value = rest.join(' ');
     if (directive === 'SAY') say(sessionId, value);
     else if (directive === 'ENV') say(sessionId, JSON.stringify({ args, cwd: process.cwd(), tmpdir: process.env.TMPDIR ?? null }));

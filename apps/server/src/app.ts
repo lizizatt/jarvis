@@ -4,6 +4,7 @@ import fastifyStatic from '@fastify/static';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import { realpath, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { PushSubscription } from 'web-push';
 import { Store } from './database.js';
@@ -15,6 +16,7 @@ import { HostMetricsSampler } from './metrics.js';
 import { ensureLanding, readPreviewFile, rewritePreviewHtml } from './previews.js';
 import { PortForwarder } from './port-forwarding.js';
 import { PushService } from './push.js';
+import { createSandbox, listSandboxIds, removeSandbox, sandboxSize } from './quick-chats.js';
 import { TaskManager, type ApprovalChoice } from './tasks.js';
 import { TerminalManager } from './terminals.js';
 import { ACTIVE_TASK_STATES, type Repository, type ServerConfig, type TaskOrigin } from './types.js';
@@ -72,6 +74,51 @@ export async function createApp(config: ServerConfig): Promise<FastifyInstance> 
     vapidPublicKey: push.publicKey, terminalPersistence: 'node-pty-detached-host' }));
   app.get('/api/workers', async () => workers.list());
 
+  const quickRoot = join(config.dataDir, 'quick-chats');
+  await sweepQuickChats(store, quickRoot);
+  const quickChatSummary = async (repository: Repository) => {
+    const [latest] = store.listTasks(repository.id);
+    return { id: repository.id, name: repository.name, path: repository.path, createdAt: repository.createdAt,
+      sizeBytes: await sandboxSize(repository.path),
+      pendingApprovals: latest ? tasks.pendingApprovalCount(latest.id) : 0,
+      task: latest ? taskSummary(store, latest) : null };
+  };
+  app.get('/api/quick-chats', async () => Promise.all(store.listRepositories('quick').map(quickChatSummary)));
+  app.get<{ Params: IdParams }>('/api/quick-chats/:id', async (request, reply) => {
+    const repository = store.getRepository(request.params.id);
+    if (repository?.kind !== 'quick') return reply.code(404).send({ error: 'Quick chat not found' });
+    return quickChatSummary(repository);
+  });
+  app.post<{ Body: { prompt?: string; modelId?: string } }>('/api/quick-chats', async (request, reply) => {
+    const prompt = request.body?.prompt?.trim();
+    if (!prompt) return reply.code(400).send({ error: 'prompt is required' });
+    const id = randomUUID();
+    let path: string;
+    try { path = await createSandbox(quickRoot, id, config.quickChatClaudeSkillsDir); }
+    catch (error) {
+      await rm(join(quickRoot, id), { recursive: true, force: true }).catch(() => undefined);
+      return reply.code(500).send({ error: `Could not create the sandbox: ${(error as Error).message}` });
+    }
+    const now = new Date().toISOString();
+    const repository: Repository = { id, name: quickChatName(prompt), path, defaultBranch: 'main', kind: 'quick', createdAt: now, updatedAt: now };
+    store.insertRepository(repository);
+    try { tasks.create(repository, prompt, request.body?.modelId?.trim() || 'auto'); }
+    catch (error) { return sendKnownError(reply, error); }
+    return reply.code(201).send(await quickChatSummary(repository));
+  });
+  app.delete<{ Params: IdParams; Querystring: { stop?: string } }>('/api/quick-chats/:id', async (request, reply) => {
+    const repository = store.getRepository(request.params.id);
+    if (repository?.kind !== 'quick') return reply.code(404).send({ error: 'Quick chat not found' });
+    const active = store.listTasks(repository.id).filter((task) => ACTIVE_TASK_STATES.includes(task.state));
+    if (active.length && request.query.stop !== 'true') return reply.code(409).send({ error: 'Quick chat is still running; pass stop=true' });
+    try {
+      for (const task of active) await tasks.stop(task.id, 'quick-chat-delete');
+      await removeSandbox(quickRoot, repository.id, repository.path);
+    } catch (error) { return reply.code(500).send({ error: (error as Error).message }); }
+    store.deleteRepository(repository.id);
+    return reply.code(204).send();
+  });
+
   app.get('/api/repositories', async () => {
     const activeTasks = store.listAllActiveTasks();
     const activeTasksByRepository = new Map<string, import('./types.js').Task>();
@@ -109,6 +156,7 @@ export async function createApp(config: ServerConfig): Promise<FastifyInstance> 
       defaultBranch: request.body.defaultBranch === undefined ? current.defaultBranch : request.body.defaultBranch });
   });
   app.delete<{ Params: IdParams }>('/api/repositories/:id', async (request, reply) => {
+    if (store.getRepository(request.params.id)?.kind === 'quick') return reply.code(400).send({ error: 'Delete quick chats through /api/quick-chats' });
     if (store.listTasks(request.params.id).some((task) => ACTIVE_TASK_STATES.includes(task.state))) {
       return reply.code(409).send({ error: 'Repository has an active task' });
     }
@@ -156,6 +204,7 @@ export async function createApp(config: ServerConfig): Promise<FastifyInstance> 
   app.post<{ Params: IdParams; Body: { prompt?: string; modelId?: string; origin?: TaskOrigin; clientConversationId?: string } }>('/api/repositories/:id/tasks', async (request, reply) => {
     const repository = store.getRepository(request.params.id);
     if (!repository) return reply.code(404).send({ error: 'Repository not found' });
+    if (repository.kind === 'quick') return reply.code(409).send({ error: 'A quick chat has one conversation; send a message instead' });
     if (!request.body?.prompt?.trim()) return reply.code(400).send({ error: 'prompt is required' });
     const origin = request.body.origin === 'vscode-chat' ? 'vscode-chat' : 'jarvis-pwa';
     const clientConversationId = origin === 'vscode-chat' && request.body.clientConversationId?.trim()
@@ -177,7 +226,7 @@ export async function createApp(config: ServerConfig): Promise<FastifyInstance> 
     const task = store.getTask(request.params.id);
     if (!task) return reply.code(404).send({ error: 'Task not found' });
     const repository = store.getRepository(task.repositoryId)!;
-    if (request.body?.kind === 'approval' && config.agentBackend === 'acp') {
+    if (request.body?.kind === 'approval' && tasks.usesAcp(repository)) {
       const choice = approvalChoice(request.body.choice ?? request.body.prompt);
       if (!choice || !request.body.questionId?.trim()) return reply.code(400).send({ error: 'questionId and a choice of once, chat or deny are required' });
       try { return taskSummary(store, tasks.answerApproval(task.id, request.body.questionId.trim(), choice)); }
@@ -278,6 +327,24 @@ async function servePreview(store: Store, config: ServerConfig, id: string, requ
 function sendDeploymentError(reply: FastifyReply, error: unknown): unknown {
   if (error instanceof DeploymentError) return reply.code(error.statusCode).send({ error: error.message });
   return sendKnownError(reply, error);
+}
+
+function quickChatName(prompt: string): string {
+  const line = prompt.split('\n')[0].trim();
+  return line.length > 60 ? `${line.slice(0, 59)}…` : line;
+}
+
+// Drops rows whose sandbox vanished and removes marked sandboxes that lost their row.
+async function sweepQuickChats(store: Store, root: string): Promise<void> {
+  for (const repository of store.listRepositories('quick')) {
+    if (!existsSync(repository.path)) store.deleteRepository(repository.id);
+  }
+  let realRoot: string;
+  try { realRoot = await realpath(root); } catch { return; }
+  for (const id of await listSandboxIds(realRoot)) {
+    if (store.getRepository(id)) continue;
+    await removeSandbox(realRoot, id, join(realRoot, id)).catch(() => undefined);
+  }
 }
 
 function sendKnownError(reply: FastifyReply, error: unknown): unknown {

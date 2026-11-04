@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { AcpTurn, type AcpPermissionParams, type PermissionAnswer } from './acp.js';
 import { classify, describeRule, extractUrls, suggestRule, type ApprovalRule, type PermissionRequest,
@@ -144,7 +146,7 @@ export class TaskManager {
   }
 
   private launch(task: Task, repository: Repository, prompt: string): void {
-    if (this.config.agentBackend === 'acp') { this.launchAcp(task, repository, prompt); return; }
+    if (this.usesAcp(repository)) { this.launchAcp(task, repository, prompt); return; }
     if (this.config.agentBackend !== 'cli' && this.launchWorker(task, repository, prompt)) return;
     if (this.config.agentBackend === 'worker') throw new Error(`No connected VS Code worker for ${repository.path}`);
     const effectivePrompt = [this.config.policy, prompt].filter(Boolean).join('\n\n');
@@ -189,19 +191,24 @@ export class TaskManager {
       const state = turn.shutdownRequested ? 'interrupted' : turn.stopRequested ? 'stopped' : code === 0 ? 'completed' : 'failed';
       this.store.setTaskState(task.id, state, { exitCode: code });
       this.emit(task.id, 'lifecycle', { state, exitCode: code, signal });
-      void this.push.send({ title: `Agent ${state}`, body: repository.name, url: `/repositories/${repository.id}?task=${task.id}` });
+      void this.push.send({ title: `Agent ${state}`, body: repository.name, url: taskUrl(repository, task.id) });
       resolveClose();
     });
   }
 
+  usesAcp(repository: Repository): boolean {
+    return this.config.agentBackend === 'acp' || repository.kind === 'quick';
+  }
+
   private assertBackendAvailable(repository: Repository): void {
+    if (this.usesAcp(repository)) return;
     if (this.config.agentBackend === 'worker' && !this.workers?.hasWorker(repository.path)) {
       throw new Error(`No connected VS Code worker for ${repository.path}. Open that repository in VS Code and connect Jarvis Copilot Worker.`);
     }
   }
 
   private assertModelAvailable(repository: Repository, modelId: string): void {
-    if (this.config.agentBackend === 'cli' || this.config.agentBackend === 'acp') return;
+    if (this.config.agentBackend === 'cli' || this.usesAcp(repository)) return;
     const models = this.workers?.modelsFor(repository.path) ?? [];
     if (this.config.agentBackend === 'worker' && models.length === 0) {
       throw new Error(`No Copilot model is available for ${repository.path}`);
@@ -258,7 +265,7 @@ export class TaskManager {
     this.store.setTaskState(turn.taskId, state);
     this.emit(turn.taskId, 'lifecycle', { state, backend });
     void this.push.send({ title: `Agent ${state}`, body: repository.name,
-      url: `/repositories/${repository.id}?task=${turn.taskId}` });
+      url: taskUrl(repository, turn.taskId) });
     resolveClose();
   }
 
@@ -310,6 +317,10 @@ export class TaskManager {
     return event;
   }
 
+  pendingApprovalCount(taskId: string): number {
+    return [...this.approvals.values()].filter((pending) => pending.taskId === taskId).length;
+  }
+
   answerApproval(taskId: string, questionId: string, choice: ApprovalChoice): Task {
     const pending = this.approvals.get(approvalKey(taskId, questionId));
     if (!pending) throw conflict('Approval is no longer pending');
@@ -341,15 +352,23 @@ export class TaskManager {
 
   private launchAcp(task: Task, repository: Repository, prompt: string): void {
     const firstTurn = !task.agentSessionId;
+    const quick = repository.kind === 'quick';
     const text = firstTurn ? [this.config.policy, prompt].filter(Boolean).join('\n\n') : prompt;
+    const readable = quick ? (this.config.quickChatReadableDirs ?? []).filter((dir) => existsSync(dir)) : [];
+    const instructionDirs = quick ? (this.config.quickChatInstructionDirs ?? []).filter((dir) => existsSync(dir)) : [];
     const args = ['--acp', '--no-auto-update', '--no-remote-export', '--no-color',
+      ...(quick ? ['--disallow-temp-dir', ...readable.flatMap((dir) => ['--add-dir', dir])] : []),
       ...(task.modelId === 'auto' ? [] : ['--model', task.modelId])];
+    // The CLI trusts the system temp dir for reads unless TMPDIR points elsewhere.
+    const env: NodeJS.ProcessEnv = { ...process.env, NO_COLOR: '1',
+      ...(quick ? { TMPDIR: join(repository.path, '.tmp') } : {}),
+      ...(instructionDirs.length ? { COPILOT_CUSTOM_INSTRUCTIONS_DIRS: instructionDirs.join(',') } : {}) };
     let resolveClose!: () => void;
     const close = new Promise<void>((resolve) => { resolveClose = resolve; });
     const turn: RunningTurn = { backend: 'acp', taskId: task.id, stopRequested: false, shutdownRequested: false, close,
       shellCwd: repository.path, text: '' };
     const acp = new AcpTurn({ executable: this.config.agentExecutable, args, cwd: repository.path,
-      env: { ...process.env, NO_COLOR: '1' }, maxLineBytes: this.config.maxJsonLineBytes,
+      env, maxLineBytes: this.config.maxJsonLineBytes,
       sessionId: task.agentSessionId ?? null, prompt: text,
       onSession: (sessionId) => this.store.setAgentSessionId(task.id, sessionId),
       onUpdate: (update) => this.handleAcpUpdate(turn, update),
@@ -426,7 +445,7 @@ export class TaskManager {
     this.emit(turn.taskId, 'question', { ...summary, requiresApproval: true, reason: decision.reason, choices,
       suggestion, diff: request.diff, prompt: `${decision.reason}\n${subject}`, text: `${decision.reason}\n${subject}` });
     void this.push.send({ title: 'Agent needs approval', body: decision.reason,
-      url: `/repositories/${repository.id}?task=${turn.taskId}` });
+      url: `${taskUrl(repository, turn.taskId)}#pending` });
     return new Promise((resolve) => {
       this.approvals.set(approvalKey(turn.taskId, questionId), { taskId: turn.taskId, questionId, turn, repository, request,
         suggestion, allowOptionId, rejectOptionId, resolve });
@@ -434,13 +453,18 @@ export class TaskManager {
   }
 
   private policyContext(turn: RunningTurn, repository: Repository): PolicyContext {
-    return { mode: 'repository', root: repository.path, shellCwd: turn.shellCwd ?? repository.path,
+    return { mode: repository.kind === 'quick' ? 'sandbox' : 'repository', root: repository.path,
+      shellCwd: turn.shellCwd ?? repository.path,
       userUrls: this.store.listUserMessageTexts(turn.taskId).flatMap(extractUrls),
       rules: this.store.listApprovalRules(turn.taskId) };
   }
 }
 
 function approvalKey(taskId: string, questionId: string): string { return `${taskId}\0${questionId}`; }
+
+function taskUrl(repository: Repository, taskId: string): string {
+  return repository.kind === 'quick' ? `/quick/${repository.id}?task=${taskId}` : `/repositories/${repository.id}?task=${taskId}`;
+}
 
 function permissionRequest(toolCall: Record<string, unknown>): PermissionRequest & { diff?: string } {
   const rawInput = (typeof toolCall.rawInput === 'object' && toolCall.rawInput !== null ? toolCall.rawInput : {}) as Record<string, unknown>;
