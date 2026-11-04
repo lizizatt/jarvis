@@ -41,6 +41,16 @@ export interface Repository {
   activeTask?: TaskSummary;
 }
 
+export interface QuickChat {
+  id: string;
+  name: string;
+  path: string;
+  createdAt: string;
+  sizeBytes: number;
+  pendingApprovals: number;
+  task?: TaskSummary;
+}
+
 export interface TaskEvent {
   id?: string;
   sequence: number;

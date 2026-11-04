@@ -7,6 +7,7 @@ import { TaskStatusBadge } from '../components/Status';
 import { PwaControls } from '../components/PwaControls';
 import { SystemWidget } from '../components/SystemWidget';
 import { AmbientSigil } from '../components/Sigil';
+import { QuickChatComposer, QuickChatRow } from '../components/QuickChats';
 import type { Repository } from '../types';
 
 function repositoriesEqual(current: Repository[], next: Repository[]) {
@@ -17,12 +18,13 @@ function repositoriesEqual(current: Repository[], next: Repository[]) {
 
 export function Dashboard() {
   const { data: repositories = [], setData, error, loading, reload } = useLoad(api.repositories, [], repositoriesEqual);
+  const quickChats = useLoad(api.quickChats, []);
   const [spaceView, setSpaceView] = useState(false);
   const [pullingRepositoryId, setPullingRepositoryId] = useState<string>();
   const [startingCopilotRepositoryId, setStartingCopilotRepositoryId] = useState<string>();
   const [pullFeedback, setPullFeedback] = useState<{ repositoryId: string; message: string; error: boolean }>();
 
-  useVisiblePolling(() => void reload(false), 2_000);
+  useVisiblePolling(() => { void reload(false); void quickChats.reload(false); }, 2_000);
 
   async function pull(repositoryId: string) {
     setPullingRepositoryId(repositoryId);
@@ -52,6 +54,15 @@ export function Dashboard() {
     <AmbientSigil />
     <header className="page-heading"><h1 className="sr-only">Repositories</h1><SystemWidget /><div className="heading-actions"><PwaControls /><button className="icon-button" aria-label="Space view" aria-pressed={spaceView} onClick={() => setSpaceView((current) => !current)}><Sparkles /></button></div></header>
     {!spaceView && <>
+    <QuickChatComposer />
+    {(quickChats.data?.length ?? 0) > 0 && <>
+      <h2 className="section-label">Quick chats <span>{quickChats.data!.length}</span></h2>
+      <section className="repo-list" aria-label="Quick chats">
+        {quickChats.data!.map((chat) => <QuickChatRow key={chat.id} chat={chat}
+          onDeleted={(id) => quickChats.setData((quickChats.data ?? []).filter((item) => item.id !== id))} />)}
+      </section>
+      <h2 className="section-label">Repositories</h2>
+    </>}
     {error && <div className="notice error" role="alert">{error}</div>}
     {loading && <div className="empty">Loading repositories…</div>}
     {!loading && repositories.length === 0 && <div className="empty"><GitBranch size={28} /><h2>No checkouts configured</h2><p>Register repositories from the Jarvis server.</p></div>}

@@ -224,8 +224,8 @@ Not checked: several sessions in one process (quick chats use one process each),
 | --- | --- | --- |
 | 0. Spike | Done 2026-11-04. See [Phase 0 results](#phase-0-results). | — |
 | 1. Runtime and policy | Done 2026-11-04 on branch `quick-chat-approvals`, behind `JARVIS_AGENT_BACKEND=acp`. Each turn runs a fresh `copilot --acp` process; follow-ups `session/load` the stored session. | `approval-policy.test.ts`, `acp.test.ts` on a fake ACP agent, and one live run against Copilot CLI 1.0.78 in `/tmp` (shell request asked, allowed once, turn completed) |
-| 2. Quick chat server | Migration, sandbox create/delete with path guards, startup sweep, API | Server tests in a temp data dir: create, follow-up, approve, deny, delete idle, delete active with `stop`, refusal for symlinked or marker-less sandboxes, startup sweep |
-| 3. PWA | Composer, list, `/quick/:id`, approval cards (also in repository tasks), delete confirmation | Web tests; Playwright on the fake ACP agent, including approval from a second browser context |
+| 2. Quick chat server | Done 2026-11-04. Quick chats always use ACP, whatever `JARVIS_AGENT_BACKEND` says. Defaults come from `JARVIS_QUICK_CHAT_READABLE_DIRS`, `JARVIS_QUICK_CHAT_INSTRUCTION_DIRS` and `JARVIS_QUICK_CHAT_CLAUDE_SKILLS_DIR`. | `quick-chats.test.ts`, and one live run: `ls -a` and a sandbox write were auto-allowed, a read of `~/jarvis/package.json` asked, delete removed the sandbox |
+| 3. PWA | Done 2026-11-04. Home composer and list, `/quick/:id` with Chat and Files tabs, pinned approval cards, tool activity folded with its approval ("Ran ls -a · auto · sandbox"). Delete uses a browser confirm, not the mocked sheet. | `QuickChat.test.tsx`; screenshots at 390 px and 1280 px against the fake ACP agent |
 | 4. GNOME | Right-click menu, entry, recent list, notifications, flag dot | `extension.test.js` cases; manual check on the host that dispatch does not change the focused window |
 
 ## Decisions

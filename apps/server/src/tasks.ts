@@ -395,8 +395,10 @@ export class TaskManager {
     if (kind === 'tool_call') {
       this.flushText(turn);
       const request = permissionRequest(update);
-      this.emit(turn.taskId, 'agent_event', { type: 'tool-call', toolCallId: update.toolCallId, title: update.title,
-        kind: update.kind, status: update.status, command: request.command, paths: request.paths });
+      const name = request.kind === 'execute' ? 'run_command' : request.kind === 'edit' ? 'write_file' : request.kind === 'read' ? 'read_file'
+        : request.title || request.kind;
+      this.emit(turn.taskId, 'agent_event', { type: 'tool-started', toolCallId: update.toolCallId, name, title: update.title,
+        toolKind: update.kind, input: { command: request.command, path: request.paths[0] }, paths: request.paths });
       return;
     }
     if (kind === 'tool_call_update' && (update.status === 'completed' || update.status === 'failed')) {
@@ -404,7 +406,7 @@ export class TaskManager {
       const exit = rawOutput.contents?.find((content) => content.type === 'shell_exit' && typeof content.cwd === 'string');
       if (exit) turn.shellCwd = exit.cwd as string;
       const output = typeof rawOutput.content === 'string' ? rawOutput.content : typeof rawOutput.message === 'string' ? rawOutput.message : undefined;
-      this.emit(turn.taskId, 'agent_event', { type: 'tool-result', toolCallId: update.toolCallId, status: update.status,
+      this.emit(turn.taskId, 'agent_event', { type: update.status === 'failed' ? 'tool-failed' : 'tool-completed', toolCallId: update.toolCallId,
         ...(output ? { output: output.slice(0, 4000) } : {}) });
       return;
     }
@@ -424,7 +426,7 @@ export class TaskManager {
     const questionId = typeof toolCall.toolCallId === 'string' ? toolCall.toolCallId : randomUUID();
     const allowOptionId = params.options?.find((option) => option.kind === 'allow_once')?.optionId;
     const rejectOptionId = params.options?.find((option) => option.kind === 'reject_once')?.optionId;
-    const summary = { questionId, title: request.title, kind: request.kind, command: request.command, paths: request.paths };
+    const summary = { questionId, title: request.title, toolKind: request.kind, command: request.command, paths: request.paths };
     if (!allowOptionId || !rejectOptionId || this.running.get(turn.taskId) !== turn || turn.stopRequested || turn.shutdownRequested) {
       this.emit(turn.taskId, 'approval', { ...summary, decision: 'cancelled', by: 'system' });
       return Promise.resolve('cancelled');

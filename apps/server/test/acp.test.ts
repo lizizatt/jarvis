@@ -46,7 +46,7 @@ describe('ACP backend', () => {
     const { app, repositoryId } = await setup();
     const task = await start(app, repositoryId, 'SHELL gio trash --empty');
     const question = await pendingQuestion(app, task.id);
-    expect(question.payload).toMatchObject({ requiresApproval: true, command: 'gio trash --empty', kind: 'execute',
+    expect(question.payload).toMatchObject({ requiresApproval: true, command: 'gio trash --empty', toolKind: 'execute',
       choices: ['Allow once', 'Allow gio trash here', 'Deny'] });
     const questionId = String(question.payload.questionId);
     expect((await answer(app, task.id, questionId, 'Allow once')).statusCode).toBe(200);

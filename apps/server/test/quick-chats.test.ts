@@ -57,7 +57,7 @@ describe('quick chats', () => {
       'SHELL ls -la', 'WRITE $CWD/notes.txt', `WRITE ${env.outside}/x.txt`, `SHELL cd ${env.outside}`, 'SHELL ls',
     ].join('\n'));
     const first = await pendingQuestion(env.app, chat.task.id, 1);
-    expect(first.payload).toMatchObject({ kind: 'edit', reason: expect.stringContaining('Writes outside the sandbox') });
+    expect(first.payload).toMatchObject({ toolKind: 'edit', reason: expect.stringContaining('Writes outside the sandbox') });
     const listed = (await env.app.inject({ method: 'GET', url: `/api/quick-chats/${chat.id}` })).json() as QuickChat;
     expect(listed.pendingApprovals).toBe(1);
     await answer(env.app, chat.task.id, String(first.payload.questionId), 'deny');

@@ -360,4 +360,32 @@ input::placeholder, textarea::placeholder { color: #747c79; }
   .terminal-view { height: calc(100vh - 74px); }
 }
 
+.quick-composer { margin-bottom: 4px; padding: 10px; background: var(--surface-raised); border: 1px solid rgb(239 189 73 / 40%); border-radius: 4px; box-shadow: inset 0 0 18px var(--gold-wash); }
+.quick-composer-row { display: flex; gap: 8px; }
+.quick-composer-row input { flex: 1; min-width: 0; }
+.quick-hint { margin: 6px 2px 0; color: var(--muted); font-family: 'IBM Plex Mono', monospace; font-size: .64rem; }
+.quick-composer .form-error { margin-top: 8px; }
+.section-label { display: flex; justify-content: space-between; align-items: baseline; margin: 22px 0 8px; color: var(--muted); font-size: .68rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
+.section-label span { font-family: 'IBM Plex Mono', monospace; font-weight: 400; letter-spacing: 0; }
+.repo-row.quick-row { border-left: 3px dashed rgb(239 189 73 / 70%); }
+.repo-row > .delete { position: absolute; top: 12px; right: 12px; }
+.repo-row:has(> .delete) .repo-title { padding-right: 110px; }
+.status-needs-you { color: var(--gold); }
+.icon-button.danger { color: #f05a60; border-color: rgb(213 47 54 / 55%); }
+.quick-header { grid-template-columns: 44px minmax(0, 1fr) 44px; }
+.tabs.quick-tabs { grid-template-columns: repeat(2, 1fr); }
+.quick-detail .task-composer { left: 0; }
+@media (min-width: 1080px) {
+  .quick-detail .task-composer { left: 88px; }
+  .tabs.quick-tabs { grid-template: repeat(2, 76px) / 1fr; }
+}
+.pending-approvals { grid-column: 1 / -1; display: grid; gap: 8px; max-height: 50vh; overflow-y: auto; }
+.approval-card { padding: 12px; background: #0d1010; border: 1px solid rgb(239 189 73 / 55%); border-left: 3px solid var(--gold); border-radius: 4px; box-shadow: inset 0 0 22px var(--gold-wash); }
+.approval-kicker { display: flex; justify-content: space-between; color: var(--gold); font-size: .62rem; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }
+.approval-kicker span + span { color: var(--muted); font-family: 'IBM Plex Mono', monospace; letter-spacing: 0; text-transform: none; }
+.approval-card h3 { margin: 7px 0 6px; font-size: .86rem; }
+.approval-subject { max-height: 8em; overflow: auto; margin: 0; padding: 8px 9px; color: var(--ink); background: var(--canvas); border: 1px solid var(--line); border-radius: 3px; font-size: .72rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.approval-why { margin: 8px 0 0; color: var(--muted); font-size: .74rem; line-height: 1.45; }
+.approval-choices { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 11px; }
+
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; } }

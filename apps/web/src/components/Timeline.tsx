@@ -23,6 +23,8 @@ export function compactToolActivity(events: TaskEvent[]): TaskEvent[] {
   const result: PresentedEvent[] = [];
   let operation: PresentedEvent | undefined;
   let output = '';
+  // ACP tool calls carry ids and can overlap, so they are tracked by id instead of as one open operation.
+  const openCalls = new Map<string, number>();
   const flushOperation = () => {
     if (!operation) return;
     result.push({ ...operation, output: output || undefined });
@@ -30,6 +32,21 @@ export function compactToolActivity(events: TaskEvent[]): TaskEvent[] {
     output = '';
   };
   for (const event of events as PresentedEvent[]) {
+    const callId = typeof event.toolCallId === 'string' ? event.toolCallId : undefined;
+    if (event.type === 'tool' && callId) {
+      if (event.phase === 'started') { openCalls.set(callId, result.length); result.push(createOperation(event, 'running')); }
+      const index = openCalls.get(callId);
+      if (index !== undefined && (event.phase === 'completed' || event.phase === 'failed')) {
+        result[index] = { ...result[index], status: event.phase, output: typeof event.output === 'string' ? event.output : result[index].output };
+        openCalls.delete(callId);
+      }
+      continue;
+    }
+    if (event.type === 'approval') {
+      const index = typeof event.questionId === 'string' ? openCalls.get(event.questionId) : undefined;
+      if (index !== undefined) result[index] = { ...result[index], approval: approvalNote(event) };
+      continue;
+    }
     const operationName = event.type === 'tool' ? toolOperationName(event) : undefined;
     if (event.type === 'tool' && event.phase === 'call') continue;
     if (event.type === 'tool' && event.phase === 'started') {
@@ -79,6 +96,12 @@ function toolOperationName(event: PresentedEvent): string {
   return typeof event.name === 'string' ? event.name : typeof event.toolName === 'string' ? event.toolName : 'tool';
 }
 
+function approvalNote(event: PresentedEvent): string {
+  if (event.decision === 'cancelled') return 'approval cancelled';
+  if (event.by === 'policy') return event.decision === 'allow' ? `auto · ${String(event.auto ?? 'policy')}` : 'blocked by policy';
+  return event.decision === 'allow' ? 'you allowed' : 'you denied';
+}
+
 function createOperation(event: PresentedEvent, status: 'running' | 'completed' | 'failed'): PresentedEvent {
   const input = typeof event.input === 'object' && event.input !== null ? event.input as Record<string, unknown> : {};
   return { ...event, type: 'operation', status, operation: toolOperationName(event), input };
@@ -107,6 +130,7 @@ function operationPresentation(wire: PresentedEvent) {
   if (!explicitSummary && !running && !failed && operation === 'run_command' && typeof wire.exitCode === 'number') {
     text = `${description[1]} (exit ${wire.exitCode})`;
   }
+  if (typeof wire.approval === 'string') text = `${text} · ${wire.approval}`;
   return { Icon: running ? LoaderCircle : operation === 'run_command' ? TerminalSquare : FilePenLine,
     label: failed ? 'Failed' : running ? 'Current activity' : 'Completed', text };
 }
@@ -160,11 +184,44 @@ function EntryInspector({ event, onClose }: { event: PresentedEvent; onClose: ()
   </div>;
 }
 
-export function Timeline({ events, onAnswer }: { events: TaskEvent[]; onAnswer: (text: string, questionId?: string, approval?: boolean) => void }) {
+function answeredIds(events: TaskEvent[]): Set<string> {
+  return new Set(events.flatMap((event) => {
+    const wire = event as PresentedEvent;
+    return (wire.kind === 'answer' || wire.kind === 'approval' || wire.type === 'approval') && typeof wire.questionId === 'string' ? [wire.questionId] : [];
+  }));
+}
+
+export function PendingApprovals({ events, onAnswer, disabled = false }: { events: TaskEvent[];
+  onAnswer: (text: string, questionId?: string, approval?: boolean) => void; disabled?: boolean }) {
+  const answered = answeredIds(events);
+  const pending = (events as PresentedEvent[]).filter((event) => event.type === 'question' && event.requiresApproval
+    && typeof event.questionId === 'string' && !answered.has(event.questionId));
+  if (!pending.length) return null;
+  return <div className="pending-approvals" id="pending" data-testid="pending-approvals">
+    {pending.map((wire, index) => {
+      const choices = Array.isArray(wire.choices) ? wire.choices.filter((choice): choice is string => typeof choice === 'string') : ['Allow once', 'Deny'];
+      const paths = Array.isArray(wire.paths) ? wire.paths.filter((path): path is string => typeof path === 'string') : [];
+      const subject = typeof wire.command === 'string' ? wire.command : paths.join('\n');
+      return <section className="approval-card" key={String(wire.questionId)} aria-label="Approval needed">
+        <div className="approval-kicker"><span>Approval needed</span>{pending.length > 1 && <span>{index + 1} of {pending.length}</span>}</div>
+        <h3>{typeof wire.title === 'string' && wire.title ? wire.title : 'Run a tool'}</h3>
+        {subject && <pre className="approval-subject">{subject}</pre>}
+        {typeof wire.reason === 'string' && <p className="approval-why">{wire.reason}</p>}
+        <div className="approval-choices">{choices.map((choice) =>
+          <button key={choice} type="button" disabled={disabled}
+            className={`button compact ${choice === 'Deny' ? 'stop' : choice === 'Allow once' ? 'primary' : 'secondary'}`}
+            onClick={() => onAnswer(choice, String(wire.questionId), true)}>{choice}</button>)}</div>
+      </section>;
+    })}
+  </div>;
+}
+
+export function Timeline({ events, onAnswer, pinApprovals = false }: { events: TaskEvent[]; onAnswer: (text: string, questionId?: string, approval?: boolean) => void; pinApprovals?: boolean }) {
   const [inspecting, setInspecting] = useState<PresentedEvent>();
   if (!events.length) return <div className="empty compact-empty" data-testid="timeline-empty">Waiting for agent activity…</div>;
   const visibleEvents = compactToolActivity(coalesceAssistantMessages(events.filter((event) => {
     if (event.kind === 'question' && event.data?.rawEvent && typeof event.data.rawEvent === 'object'
+      && typeof (event.data.rawEvent as Record<string, unknown>).type === 'string'
       && (event.data.rawEvent as Record<string, unknown>).type !== 'question') return false;
     if (event.kind !== 'agent_event' || event.data?.rawEvent === null || typeof event.data?.rawEvent !== 'object') return true;
     const rawEvent = event.data.rawEvent as Record<string, unknown>;
@@ -178,10 +235,7 @@ export function Timeline({ events, onAnswer }: { events: TaskEvent[]; onAnswer: 
         || String(rawEvent.prompt ?? '') === String(derived.prompt ?? '');
     });
   })));
-  const answeredQuestionIds = new Set(events.flatMap((event) => {
-    const wire = event as PresentedEvent;
-    return (wire.kind === 'answer' || wire.kind === 'approval') && typeof wire.questionId === 'string' ? [wire.questionId] : [];
-  }));
+  const answeredQuestionIds = answeredIds(events);
   return <>
     <ol className="timeline" data-testid="task-timeline">
       {visibleEvents.map((event) => {
@@ -196,7 +250,9 @@ export function Timeline({ events, onAnswer }: { events: TaskEvent[]; onAnswer: 
             </button>
             {event.type === 'output' ? <details className="raw-output"><summary><ChevronDown size={15} />Raw {event.stream}</summary><pre>{String(wire.text ?? event.raw ?? text)}</pre></details> : <p>{text}</p>}
             {event.type === 'operation' && typeof wire.output === 'string' && <details className="raw-output"><summary><ChevronDown size={15} />{wire.operation === 'run_command' ? 'Command output' : 'Activity output'}</summary><pre>{wire.output}</pre></details>}
-            {event.type === 'question' && <QuestionActions wire={wire} answered={typeof wire.questionId === 'string' && answeredQuestionIds.has(wire.questionId)} onAnswer={onAnswer} />}
+            {event.type === 'question' && (pinApprovals && wire.requiresApproval && !(typeof wire.questionId === 'string' && answeredQuestionIds.has(wire.questionId))
+              ? <span className="question-answered">Waiting for your answer below</span>
+              : <QuestionActions wire={wire} answered={typeof wire.questionId === 'string' && answeredQuestionIds.has(wire.questionId)} onAnswer={onAnswer} />)}
           </div>
         </li>;
       })}

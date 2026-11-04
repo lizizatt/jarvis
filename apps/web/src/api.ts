@@ -1,4 +1,4 @@
-import type { CopilotUsage, Deployment, DeploymentAction, HostMetrics, ModelMetadata, PortForward, PreviewFile, PullRequest, Repository, RepositoryStatus, RepositoryStatusFile, TaskEvent, TaskSummary, TerminalSession } from './types';
+import type { CopilotUsage, Deployment, DeploymentAction, HostMetrics, ModelMetadata, PortForward, PreviewFile, PullRequest, QuickChat, Repository, RepositoryStatus, RepositoryStatusFile, TaskEvent, TaskSummary, TerminalSession } from './types';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const hasBody = init?.body !== undefined && init.body !== null;
@@ -61,6 +61,11 @@ function unwrap<T>(value: T | Record<string, T>, key: string): T {
   return typeof value === 'object' && value !== null && key in value ? (value as Record<string, T>)[key] : value as T;
 }
 
+type WireQuickChat = Omit<QuickChat, 'task'> & { task?: WireTask | null };
+function quickChat(value: WireQuickChat): QuickChat {
+  return { ...value, task: value.task ? task(value.task) : undefined };
+}
+
 export const api = {
   repositories: async () => Promise.all(collection(await request<Array<Repository | WireRepositoryStatus> | { repositories: Array<Repository | WireRepositoryStatus> }>('/api/repositories')).map(async (value) => {
     const normalized = repository(value);
@@ -79,6 +84,10 @@ export const api = {
     return { branch: value.branch ?? 'detached', dirty: value.dirty ?? false, clean: value.clean ?? !value.dirty, ahead: value.ahead ?? 0, behind: value.behind ?? 0 } as RepositoryStatus;
   },
   pull: (id: string) => request<{ ok: true; branch: string; message: string }>(`/api/repositories/${id}/pull`, { method: 'POST' }),
+  quickChats: async () => collection(await request<WireQuickChat[] | { items: WireQuickChat[] }>('/api/quick-chats')).map(quickChat),
+  quickChat: async (id: string) => quickChat(await request<WireQuickChat>(`/api/quick-chats/${id}`)),
+  createQuickChat: async (prompt: string) => quickChat(await request<WireQuickChat>('/api/quick-chats', { method: 'POST', body: JSON.stringify({ prompt }) })),
+  deleteQuickChat: (id: string, stop: boolean) => request<void>(`/api/quick-chats/${id}${stop ? '?stop=true' : ''}`, { method: 'DELETE' }),
   startCopilot: (id: string) => request<{ started: boolean; active: boolean }>(`/api/repositories/${id}/copilot`, { method: 'POST' }),
   tasks: async (repositoryId: string) => collection(await request<WireTask[] | { tasks: WireTask[] }>(`/api/repositories/${repositoryId}/tasks`)).map(task),
   models: (repositoryId: string) => request<ModelMetadata[]>(`/api/repositories/${repositoryId}/models`),

@@ -68,7 +68,8 @@ test('keeps repository registration on the server', async () => {
 });
 
 test('space view toggle hides the repository list without navigating away', async () => {
-  const fetchMock = vi.fn(() => Promise.resolve(new Response(JSON.stringify([{ id: 'repo-1', name: 'Flight controls', path: '/src/flight' }]))));
+  const fetchMock = vi.fn((input: RequestInfo | URL) => Promise.resolve(new Response(String(input) === '/api/quick-chats' ? '[]'
+    : JSON.stringify([{ id: 'repo-1', name: 'Flight controls', path: '/src/flight' }]))));
   vi.stubGlobal('fetch', fetchMock);
   render(<App />);
   expect(await screen.findByText('Flight controls')).toBeVisible();

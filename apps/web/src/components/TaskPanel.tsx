@@ -3,10 +3,10 @@ import { ChevronsDown, ChevronsUp, Send, Square } from 'lucide-react';
 import { api } from '../api';
 import { useTaskStream } from '../useTaskStream';
 import { TaskStatusBadge } from './Status';
-import { Timeline } from './Timeline';
+import { PendingApprovals, Timeline } from './Timeline';
 import type { TaskSummary } from '../types';
 
-export function TaskPanel({ task: initialTask, onTaskChange }: { task: TaskSummary; onTaskChange: (task: TaskSummary) => void }) {
+export function TaskPanel({ task: initialTask, onTaskChange, pinApprovals = false }: { task: TaskSummary; onTaskChange: (task: TaskSummary) => void; pinApprovals?: boolean }) {
   const [task, setTask] = useState(initialTask);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState('');
@@ -77,9 +77,10 @@ export function TaskPanel({ task: initialTask, onTaskChange }: { task: TaskSumma
     <div ref={topRef} className="scroll-top-anchor" aria-hidden="true" />
     <div className="scroll-controls"><button className="icon-button" aria-label="Scroll to top" onClick={scrollToTop} data-testid="scroll-top"><ChevronsUp /></button><button className="icon-button" aria-label="Scroll to bottom" onClick={scrollToBottom} data-testid="scroll-bottom"><ChevronsDown /></button></div>
     <div className="task-meta"><TaskStatusBadge status={task.status} /><span className="session-id">{task.origin === 'vscode-chat' ? 'VS Code Chat' : 'Jarvis'}</span><span className="session-id">Model {modelLabel}</span>{task.nativeSessionId && <span className="session-id">Session {task.nativeSessionId}</span>}</div>
-    <Timeline events={events} onAnswer={send} />
+    <Timeline events={events} onAnswer={send} pinApprovals={pinApprovals} />
     <div ref={endRef} className="scroll-anchor" />
     <div className="task-composer">
+      {pinApprovals && <PendingApprovals events={events} onAnswer={send} disabled={sending} />}
       {sendError && <p className="form-error" role="alert">{sendError}</p>}
       <form onSubmit={submit}><label className="sr-only" htmlFor="follow-up">Follow-up message</label><textarea id="follow-up" name="message" rows={2} placeholder={task.status === 'stopping' ? 'Task is stopping…' : 'Send a follow-up…'} disabled={sending || task.status === 'stopping'} /><button className="icon-button send" type="submit" aria-label="Send message" disabled={sending || task.status === 'stopping'}><Send /></button></form>
       {active && <button className="button stop" onClick={stop} disabled={task.status === 'stopping'} data-testid="stop-task"><Square size={15} />{task.status === 'stopping' ? 'Stopping…' : 'Stop agent'}</button>}
