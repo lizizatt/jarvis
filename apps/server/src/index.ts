@@ -18,7 +18,7 @@ const instructionsPath = resolve(process.env.JARVIS_AGENT_INSTRUCTIONS_FILE || j
 const frameworkInstructions = existsSync(instructionsPath) ? readFileSync(instructionsPath, 'utf8').trim() : '';
 const configuredPolicy = process.env.JARVIS_POLICY || 'Work autonomously, but ask the user before commit, push, or pull-request operations unless this task explicitly grants permission.';
 const agentBackend = process.env.JARVIS_AGENT_BACKEND || 'worker';
-if (!['auto', 'worker', 'cli'].includes(agentBackend)) throw new Error('JARVIS_AGENT_BACKEND must be auto, worker, or cli');
+if (!['auto', 'worker', 'cli', 'acp'].includes(agentBackend)) throw new Error('JARVIS_AGENT_BACKEND must be auto, worker, cli, or acp');
 const host = process.env.JARVIS_HOST || '127.0.0.1';
 if (!isLoopbackHost(host) && process.env.JARVIS_ALLOW_INSECURE_NETWORK !== 'true') {
   throw new Error('JARVIS_HOST must remain loopback unless JARVIS_ALLOW_INSECURE_NETWORK=true');

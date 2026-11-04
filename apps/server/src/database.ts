@@ -2,6 +2,7 @@ import Database from 'better-sqlite3';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { PushSubscription } from 'web-push';
+import type { ApprovalRule } from './approval-policy.js';
 import { ACTIVE_TASK_STATES, type Repository, type Task, type TaskEvent, type TaskState } from './types.js';
 
 const migrations = [
@@ -56,6 +57,16 @@ const migrations = [
   `ALTER TABLE tasks ADD COLUMN model_id TEXT NOT NULL DEFAULT 'auto';`,
   `ALTER TABLE tasks ADD COLUMN origin TEXT NOT NULL DEFAULT 'jarvis-pwa';
    ALTER TABLE tasks ADD COLUMN client_conversation_id TEXT;`,
+  `ALTER TABLE tasks ADD COLUMN agent_session_id TEXT;
+   CREATE TABLE approval_rules (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+     kind TEXT NOT NULL CHECK (kind IN ('shell', 'path')),
+     access TEXT NOT NULL DEFAULT '' CHECK (access IN ('', 'read', 'write')),
+     pattern TEXT NOT NULL,
+     created_at TEXT NOT NULL,
+     UNIQUE(task_id, kind, access, pattern)
+   );`,
 ];
 
 interface RepositoryRow {
@@ -66,7 +77,7 @@ interface RepositoryRow {
 interface TaskRow {
   id: string; repository_id: string; session_id: string; state: TaskState; created_at: string;
   updated_at: string; stopped_by: string | null; stopped_at: string | null; exit_code: number | null;
-  model_id: string; origin: Task['origin']; client_conversation_id: string | null;
+  model_id: string; origin: Task['origin']; client_conversation_id: string | null; agent_session_id: string | null;
 }
 
 interface EventRow {
@@ -166,6 +177,26 @@ export class Store {
 
   deleteTask(id: string): boolean {
     return this.db.prepare('DELETE FROM tasks WHERE id = ?').run(id).changes > 0;
+  }
+
+  setAgentSessionId(id: string, agentSessionId: string): void {
+    this.db.prepare('UPDATE tasks SET agent_session_id = ? WHERE id = ?').run(agentSessionId, id);
+  }
+
+  addApprovalRule(taskId: string, rule: ApprovalRule): void {
+    this.db.prepare(`INSERT OR IGNORE INTO approval_rules (task_id, kind, access, pattern, created_at) VALUES (?, ?, ?, ?, ?)`)
+      .run(taskId, rule.kind, rule.access ?? '', rule.pattern, new Date().toISOString());
+  }
+
+  listApprovalRules(taskId: string): ApprovalRule[] {
+    return (this.db.prepare('SELECT kind, access, pattern FROM approval_rules WHERE task_id = ? ORDER BY id').all(taskId) as
+      { kind: ApprovalRule['kind']; access: '' | 'read' | 'write'; pattern: string }[])
+      .map((row) => row.access ? { kind: row.kind, access: row.access, pattern: row.pattern } : { kind: row.kind, pattern: row.pattern });
+  }
+
+  listUserMessageTexts(taskId: string): string[] {
+    return (this.db.prepare("SELECT json_extract(payload, '$.text') AS text FROM task_events WHERE task_id = ? AND kind = 'user_message' ORDER BY sequence")
+      .all(taskId) as { text: unknown }[]).flatMap((row) => typeof row.text === 'string' ? [row.text] : []);
   }
 
   interruptActiveTasks(): number {
@@ -290,5 +321,5 @@ function mapTask(row: TaskRow): Task {
   return { id: row.id, repositoryId: row.repository_id, sessionId: row.session_id, origin: row.origin,
     clientConversationId: row.client_conversation_id, state: row.state,
     createdAt: row.created_at, updatedAt: row.updated_at, stoppedBy: row.stopped_by,
-    stoppedAt: row.stopped_at, exitCode: row.exit_code, modelId: row.model_id };
+    stoppedAt: row.stopped_at, exitCode: row.exit_code, modelId: row.model_id, agentSessionId: row.agent_session_id };
 }

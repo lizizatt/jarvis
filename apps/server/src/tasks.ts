@@ -1,15 +1,26 @@
 import { randomUUID } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
+import { AcpTurn, type AcpPermissionParams, type PermissionAnswer } from './acp.js';
+import { classify, describeRule, extractUrls, suggestRule, type ApprovalRule, type PermissionRequest,
+  type PolicyContext } from './approval-policy.js';
 import type { Store } from './database.js';
 import type { EventHub } from './events.js';
+import { JsonLineParser } from './json-lines.js';
 import type { PushService } from './push.js';
 import { ACTIVE_TASK_STATES, type Repository, type ServerConfig, type Task, type TaskEvent } from './types.js';
 import type { WorkerManager } from './workers.js';
 
+export { JsonLineParser };
+
+export type ApprovalChoice = 'once' | 'chat' | 'deny';
+
 interface RunningTurn {
-  backend: 'cli' | 'worker';
+  backend: 'cli' | 'worker' | 'acp';
   child?: ChildProcess;
+  acp?: AcpTurn;
+  shellCwd?: string;
+  text?: string;
   cancel?: () => void;
   release?: () => void;
   timeout?: NodeJS.Timeout;
@@ -21,8 +32,21 @@ interface RunningTurn {
   close: Promise<void>;
 }
 
+interface PendingApproval {
+  taskId: string;
+  questionId: string;
+  turn: RunningTurn;
+  repository: Repository;
+  request: PermissionRequest;
+  suggestion?: ApprovalRule;
+  allowOptionId: string;
+  rejectOptionId: string;
+  resolve: (answer: PermissionAnswer) => void;
+}
+
 export class TaskManager {
   private readonly running = new Map<string, RunningTurn>();
+  private readonly approvals = new Map<string, PendingApproval>();
 
   constructor(private readonly store: Store, private readonly hub: EventHub,
     private readonly push: PushService, private readonly config: ServerConfig,
@@ -120,6 +144,7 @@ export class TaskManager {
   }
 
   private launch(task: Task, repository: Repository, prompt: string): void {
+    if (this.config.agentBackend === 'acp') { this.launchAcp(task, repository, prompt); return; }
     if (this.config.agentBackend !== 'cli' && this.launchWorker(task, repository, prompt)) return;
     if (this.config.agentBackend === 'worker') throw new Error(`No connected VS Code worker for ${repository.path}`);
     const effectivePrompt = [this.config.policy, prompt].filter(Boolean).join('\n\n');
@@ -176,7 +201,7 @@ export class TaskManager {
   }
 
   private assertModelAvailable(repository: Repository, modelId: string): void {
-    if (this.config.agentBackend === 'cli') return;
+    if (this.config.agentBackend === 'cli' || this.config.agentBackend === 'acp') return;
     const models = this.workers?.modelsFor(repository.path) ?? [];
     if (this.config.agentBackend === 'worker' && models.length === 0) {
       throw new Error(`No Copilot model is available for ${repository.path}`);
@@ -210,10 +235,12 @@ export class TaskManager {
   }
 
   private finishWorker(turn: RunningTurn, repository: Repository,
-    outcome: 'completed' | 'failed' | 'stopped' | 'interrupted', error: string | undefined, resolveClose: () => void): void {
+    outcome: 'completed' | 'failed' | 'stopped' | 'interrupted', error: string | undefined, resolveClose: () => void,
+    backend = 'vscode-worker'): void {
     if (this.running.get(turn.taskId) !== turn) return;
     if (turn.timeout) clearTimeout(turn.timeout);
     turn.release?.();
+    this.cancelApprovals(turn.taskId);
     this.running.delete(turn.taskId);
     if (turn.replacement && !turn.stopRequested && !turn.shutdownRequested) {
       this.store.setTaskState(turn.taskId, 'starting');
@@ -227,15 +254,20 @@ export class TaskManager {
       return;
     }
     const state = turn.shutdownRequested || outcome === 'interrupted' ? 'interrupted' : turn.stopRequested ? 'stopped' : outcome;
-    if (error) this.emit(turn.taskId, 'process_error', { message: error, backend: 'vscode-worker' });
+    if (error) this.emit(turn.taskId, 'process_error', { message: error, backend });
     this.store.setTaskState(turn.taskId, state);
-    this.emit(turn.taskId, 'lifecycle', { state, backend: 'vscode-worker' });
+    this.emit(turn.taskId, 'lifecycle', { state, backend });
     void this.push.send({ title: `Agent ${state}`, body: repository.name,
       url: `/repositories/${repository.id}?task=${turn.taskId}` });
     resolveClose();
   }
 
   private cancel(turn: RunningTurn): void {
+    if (turn.backend === 'acp') {
+      this.cancelApprovals(turn.taskId);
+      turn.acp?.cancel();
+      return;
+    }
     if (turn.backend === 'worker') {
       turn.cancel?.();
       if (!turn.timeout) {
@@ -277,6 +309,156 @@ export class TaskManager {
     this.hub.publish(event);
     return event;
   }
+
+  answerApproval(taskId: string, questionId: string, choice: ApprovalChoice): Task {
+    const pending = this.approvals.get(approvalKey(taskId, questionId));
+    if (!pending) throw conflict('Approval is no longer pending');
+    if (choice === 'chat' && !pending.suggestion) throw badRequest('This request has no chat-wide rule');
+    this.approvals.delete(approvalKey(taskId, questionId));
+    if (choice === 'chat') this.store.addApprovalRule(taskId, pending.suggestion!);
+    this.emit(taskId, 'approval', { questionId, decision: choice === 'deny' ? 'deny' : 'allow', by: 'user',
+      ...(choice === 'chat' ? { rule: pending.suggestion } : {}) });
+    pending.resolve({ optionId: choice === 'deny' ? pending.rejectOptionId : pending.allowOptionId });
+    if (choice === 'chat') {
+      for (const other of [...this.approvals.values()].filter((candidate) => candidate.taskId === taskId)) {
+        const decision = classify(other.request, this.policyContext(other.turn, other.repository));
+        if (decision.action !== 'allow') continue;
+        this.approvals.delete(approvalKey(taskId, other.questionId));
+        this.emit(taskId, 'approval', { questionId: other.questionId, decision: 'allow', by: 'policy', auto: decision.reason });
+        other.resolve({ optionId: other.allowOptionId });
+      }
+    }
+    return this.store.getTask(taskId)!;
+  }
+
+  private cancelApprovals(taskId: string): void {
+    for (const pending of [...this.approvals.values()].filter((candidate) => candidate.taskId === taskId)) {
+      this.approvals.delete(approvalKey(taskId, pending.questionId));
+      this.emit(taskId, 'approval', { questionId: pending.questionId, decision: 'cancelled', by: 'system' });
+      pending.resolve('cancelled');
+    }
+  }
+
+  private launchAcp(task: Task, repository: Repository, prompt: string): void {
+    const firstTurn = !task.agentSessionId;
+    const text = firstTurn ? [this.config.policy, prompt].filter(Boolean).join('\n\n') : prompt;
+    const args = ['--acp', '--no-auto-update', '--no-remote-export', '--no-color',
+      ...(task.modelId === 'auto' ? [] : ['--model', task.modelId])];
+    let resolveClose!: () => void;
+    const close = new Promise<void>((resolve) => { resolveClose = resolve; });
+    const turn: RunningTurn = { backend: 'acp', taskId: task.id, stopRequested: false, shutdownRequested: false, close,
+      shellCwd: repository.path, text: '' };
+    const acp = new AcpTurn({ executable: this.config.agentExecutable, args, cwd: repository.path,
+      env: { ...process.env, NO_COLOR: '1' }, maxLineBytes: this.config.maxJsonLineBytes,
+      sessionId: task.agentSessionId ?? null, prompt: text,
+      onSession: (sessionId) => this.store.setAgentSessionId(task.id, sessionId),
+      onUpdate: (update) => this.handleAcpUpdate(turn, update),
+      onPermission: (params) => this.handleAcpPermission(turn, repository, params),
+      onStderr: (chunk) => this.handleStderr(task.id, chunk) });
+    turn.acp = acp;
+    this.running.set(task.id, turn);
+    this.store.setTaskState(task.id, 'running');
+    this.emit(task.id, 'lifecycle', { state: 'running', backend: 'acp', pid: acp.pid, executable: this.config.agentExecutable, args });
+    void acp.done.then((result) => {
+      this.flushText(turn);
+      const quiet = turn.stopRequested || turn.shutdownRequested;
+      this.finishWorker(turn, repository, result.error ? 'failed' : 'completed', quiet ? undefined : result.error, resolveClose, 'acp');
+    });
+  }
+
+  private handleAcpUpdate(turn: RunningTurn, update: Record<string, unknown>): void {
+    const kind = update.sessionUpdate;
+    if (kind === 'agent_message_chunk') {
+      const content = update.content as { text?: unknown } | undefined;
+      if (typeof content?.text === 'string') turn.text = (turn.text ?? '') + content.text;
+      return;
+    }
+    if (kind === 'tool_call') {
+      this.flushText(turn);
+      const request = permissionRequest(update);
+      this.emit(turn.taskId, 'agent_event', { type: 'tool-call', toolCallId: update.toolCallId, title: update.title,
+        kind: update.kind, status: update.status, command: request.command, paths: request.paths });
+      return;
+    }
+    if (kind === 'tool_call_update' && (update.status === 'completed' || update.status === 'failed')) {
+      const rawOutput = (update.rawOutput ?? {}) as { contents?: { type?: string; cwd?: unknown }[]; content?: unknown; message?: unknown };
+      const exit = rawOutput.contents?.find((content) => content.type === 'shell_exit' && typeof content.cwd === 'string');
+      if (exit) turn.shellCwd = exit.cwd as string;
+      const output = typeof rawOutput.content === 'string' ? rawOutput.content : typeof rawOutput.message === 'string' ? rawOutput.message : undefined;
+      this.emit(turn.taskId, 'agent_event', { type: 'tool-result', toolCallId: update.toolCallId, status: update.status,
+        ...(output ? { output: output.slice(0, 4000) } : {}) });
+      return;
+    }
+    if (kind === 'plan') this.emit(turn.taskId, 'agent_event', { type: 'plan', entries: update.entries });
+  }
+
+  private flushText(turn: RunningTurn): void {
+    if (!turn.text?.trim()) { turn.text = ''; return; }
+    this.emit(turn.taskId, 'agent_event', { type: 'text', text: turn.text });
+    turn.text = '';
+  }
+
+  private handleAcpPermission(turn: RunningTurn, repository: Repository, params: AcpPermissionParams): Promise<PermissionAnswer> {
+    this.flushText(turn);
+    const toolCall = params.toolCall ?? {};
+    const request = permissionRequest(toolCall);
+    const questionId = typeof toolCall.toolCallId === 'string' ? toolCall.toolCallId : randomUUID();
+    const allowOptionId = params.options?.find((option) => option.kind === 'allow_once')?.optionId;
+    const rejectOptionId = params.options?.find((option) => option.kind === 'reject_once')?.optionId;
+    const summary = { questionId, title: request.title, kind: request.kind, command: request.command, paths: request.paths };
+    if (!allowOptionId || !rejectOptionId || this.running.get(turn.taskId) !== turn || turn.stopRequested || turn.shutdownRequested) {
+      this.emit(turn.taskId, 'approval', { ...summary, decision: 'cancelled', by: 'system' });
+      return Promise.resolve('cancelled');
+    }
+    const decision = classify(request, this.policyContext(turn, repository));
+    if (decision.action === 'reject') {
+      this.emit(turn.taskId, 'policy_denial', { diagnosis: decision.reason, command: request.command });
+      this.emit(turn.taskId, 'approval', { ...summary, decision: 'deny', by: 'policy', reason: decision.reason });
+      return Promise.resolve({ optionId: rejectOptionId });
+    }
+    if (decision.action === 'allow') {
+      this.emit(turn.taskId, 'approval', { ...summary, decision: 'allow', by: 'policy', auto: decision.reason });
+      return Promise.resolve({ optionId: allowOptionId });
+    }
+    const suggestion = suggestRule(request, {});
+    const choices = ['Allow once', ...(suggestion ? [describeRule(suggestion)] : []), 'Deny'];
+    const subject = request.command ?? (request.paths.join('\n') || request.title);
+    this.emit(turn.taskId, 'question', { ...summary, requiresApproval: true, reason: decision.reason, choices,
+      suggestion, diff: request.diff, prompt: `${decision.reason}\n${subject}`, text: `${decision.reason}\n${subject}` });
+    void this.push.send({ title: 'Agent needs approval', body: decision.reason,
+      url: `/repositories/${repository.id}?task=${turn.taskId}` });
+    return new Promise((resolve) => {
+      this.approvals.set(approvalKey(turn.taskId, questionId), { taskId: turn.taskId, questionId, turn, repository, request,
+        suggestion, allowOptionId, rejectOptionId, resolve });
+    });
+  }
+
+  private policyContext(turn: RunningTurn, repository: Repository): PolicyContext {
+    return { mode: 'repository', root: repository.path, shellCwd: turn.shellCwd ?? repository.path,
+      userUrls: this.store.listUserMessageTexts(turn.taskId).flatMap(extractUrls),
+      rules: this.store.listApprovalRules(turn.taskId) };
+  }
+}
+
+function approvalKey(taskId: string, questionId: string): string { return `${taskId}\0${questionId}`; }
+
+function permissionRequest(toolCall: Record<string, unknown>): PermissionRequest & { diff?: string } {
+  const rawInput = (typeof toolCall.rawInput === 'object' && toolCall.rawInput !== null ? toolCall.rawInput : {}) as Record<string, unknown>;
+  const locations = Array.isArray(toolCall.locations) ? toolCall.locations as { path?: unknown }[] : [];
+  const paths = [...new Set([...locations.map((location) => location.path), rawInput.path, rawInput.fileName]
+    .filter((path): path is string => typeof path === 'string' && path.length > 0))];
+  const content = Array.isArray(toolCall.content) ? toolCall.content as { type?: unknown; path?: unknown; newText?: unknown }[] : [];
+  const diff = typeof rawInput.diff === 'string' ? rawInput.diff
+    : content.find((item) => item.type === 'diff' && typeof item.newText === 'string')?.newText as string | undefined;
+  return { kind: typeof toolCall.kind === 'string' ? toolCall.kind : 'other', title: typeof toolCall.title === 'string' ? toolCall.title : '',
+    command: typeof rawInput.command === 'string' ? rawInput.command : undefined, paths,
+    url: typeof rawInput.url === 'string' ? rawInput.url : undefined, ...(diff ? { diff: diff.slice(0, 20_000) } : {}) };
+}
+
+function badRequest(message: string): Error {
+  const error = new Error(message) as Error & { statusCode: number };
+  error.statusCode = 400;
+  return error;
 }
 
 function conflict(message: string): Error {
@@ -292,47 +474,3 @@ function requiresUserInput(value: unknown): boolean {
   return /(?:^|[._-])(question|approval|required[_-]?input)(?:$|[._-])/i.test(eventType);
 }
 
-export class JsonLineParser {
-  private buffer = Buffer.alloc(0);
-  private discardingOversizedLine = false;
-  constructor(private readonly maximumBytes: number, private readonly onValue: (value: unknown) => void) {}
-
-  write(chunk: Buffer): void {
-    if (this.discardingOversizedLine) {
-      const newline = chunk.indexOf(0x0a);
-      if (newline < 0) return;
-      this.discardingOversizedLine = false;
-      chunk = chunk.subarray(newline + 1);
-    }
-    this.buffer = Buffer.concat([this.buffer, chunk]);
-    while (true) {
-      const newline = this.buffer.indexOf(0x0a);
-      if (newline < 0) break;
-      const line = this.buffer.subarray(0, newline);
-      this.buffer = this.buffer.subarray(newline + 1);
-      this.parse(line);
-    }
-    if (this.buffer.length > this.maximumBytes) {
-      this.onValue({ type: 'parse_error', reason: 'line_too_large', bytes: this.buffer.length });
-      this.buffer = Buffer.alloc(0);
-      this.discardingOversizedLine = true;
-    }
-  }
-
-  end(): void {
-    if (!this.discardingOversizedLine && this.buffer.length) this.parse(this.buffer);
-    this.buffer = Buffer.alloc(0);
-    this.discardingOversizedLine = false;
-  }
-
-  private parse(line: Buffer): void {
-    if (!line.length) return;
-    if (line.length > this.maximumBytes) {
-      this.onValue({ type: 'parse_error', reason: 'line_too_large', bytes: line.length });
-      return;
-    }
-    const raw = line.toString('utf8');
-    try { this.onValue(JSON.parse(raw) as unknown); }
-    catch { this.onValue({ type: 'raw_stdout', text: raw }); }
-  }
-}

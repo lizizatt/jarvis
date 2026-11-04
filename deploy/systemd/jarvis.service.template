@@ -1,6 +1,6 @@
 [Unit]
 Description=Jarvis Developer Control Plane
-Documentation=https://github.com/saildrone/jarvis
+Documentation=https://github.com/lizizatt/jarvis
 Wants=network-online.target
 Wants=jarvis-terminal-host.service
 After=network-online.target tailscaled.service jarvis-terminal-host.service

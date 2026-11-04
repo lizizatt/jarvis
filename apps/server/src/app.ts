@@ -15,7 +15,7 @@ import { HostMetricsSampler } from './metrics.js';
 import { ensureLanding, readPreviewFile, rewritePreviewHtml } from './previews.js';
 import { PortForwarder } from './port-forwarding.js';
 import { PushService } from './push.js';
-import { TaskManager } from './tasks.js';
+import { TaskManager, type ApprovalChoice } from './tasks.js';
 import { TerminalManager } from './terminals.js';
 import { ACTIVE_TASK_STATES, type Repository, type ServerConfig, type TaskOrigin } from './types.js';
 import { WorkerManager } from './workers.js';
@@ -173,10 +173,16 @@ export async function createApp(config: ServerConfig): Promise<FastifyInstance> 
     const after = parseInt(request.query.after ?? '0', 10);
     return store.listEvents(request.params.id, isNaN(after) ? 0 : after);
   });
-  app.post<{ Params: IdParams; Body: { prompt?: string; kind?: string; questionId?: string } }>('/api/tasks/:id/messages', async (request, reply) => {
+  app.post<{ Params: IdParams; Body: { prompt?: string; kind?: string; questionId?: string; choice?: string } }>('/api/tasks/:id/messages', async (request, reply) => {
     const task = store.getTask(request.params.id);
     if (!task) return reply.code(404).send({ error: 'Task not found' });
     const repository = store.getRepository(task.repositoryId)!;
+    if (request.body?.kind === 'approval' && config.agentBackend === 'acp') {
+      const choice = approvalChoice(request.body.choice ?? request.body.prompt);
+      if (!choice || !request.body.questionId?.trim()) return reply.code(400).send({ error: 'questionId and a choice of once, chat or deny are required' });
+      try { return taskSummary(store, tasks.answerApproval(task.id, request.body.questionId.trim(), choice)); }
+      catch (error) { return sendKnownError(reply, error); }
+    }
     if (!request.body?.prompt?.trim()) return reply.code(400).send({ error: 'prompt is required' });
     try { return taskSummary(store, await tasks.followUp(task, repository, request.body.prompt,
       { kind: request.body.kind?.trim() || 'follow_up', questionId: request.body.questionId?.trim() || undefined })); }
@@ -278,6 +284,16 @@ function sendKnownError(reply: FastifyReply, error: unknown): unknown {
   const known = error as NodeJS.ErrnoException & { statusCode?: number };
   const status = known.statusCode ?? (known.code?.startsWith('SQLITE_CONSTRAINT') ? 409 : 400);
   return reply.code(status).send({ error: known.message || 'Request failed' });
+}
+
+// Accepts the explicit choice or the label of the button the existing timeline sends as the prompt.
+function approvalChoice(value: string | undefined): ApprovalChoice | undefined {
+  const text = value?.trim();
+  if (!text) return undefined;
+  if (text === 'once' || text === 'Allow once' || text === 'Approved') return 'once';
+  if (text === 'deny' || text === 'Deny' || text === 'Denied') return 'deny';
+  if (text === 'chat' || /^Allow .+ here$/.test(text)) return 'chat';
+  return undefined;
 }
 
 function taskSummary(store: Store, task: import('./types.js').Task, loadedEvents?: import('./types.js').TaskEvent[]): import('./types.js').Task & { title?: string; latestAction?: string } {

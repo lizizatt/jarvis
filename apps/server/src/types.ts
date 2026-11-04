@@ -24,6 +24,7 @@ export interface Task {
   stoppedAt: string | null;
   exitCode: number | null;
   modelId: string;
+  agentSessionId?: string | null;
 }
 
 export interface TaskEvent {
@@ -41,7 +42,7 @@ export interface ServerConfig {
   port: number;
   agentExecutable: string;
   editorExecutable: string;
-  agentBackend: 'auto' | 'worker' | 'cli';
+  agentBackend: 'auto' | 'worker' | 'cli' | 'acp';
   policy: string;
   webRoot?: string;
   terminalHostScript?: string;

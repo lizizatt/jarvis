@@ -10,7 +10,7 @@ The systemd services load `~/.config/jarvis/.env`. For foreground development, e
 | `JARVIS_ALLOW_INSECURE_NETWORK` | unset | Must be `true` to bind outside loopback. Direct LAN/public binds have no Jarvis authentication; prefer Tailscale Serve. |
 | `JARVIS_PORT` | `3210` | Server port. |
 | `JARVIS_DATA_DIR` | `~/.jarvis` | SQLite database, previews, and terminal socket. |
-| `JARVIS_AGENT_BACKEND` | `worker` | `worker` requires a matching connected VS Code window; `cli` runs the configured executable; `auto` prefers a worker and falls back to CLI. |
+| `JARVIS_AGENT_BACKEND` | `worker` | `worker` requires a matching connected VS Code window; `cli` runs the configured executable; `auto` prefers a worker and falls back to CLI; `acp` runs `copilot --acp` per turn and answers its permission requests with Jarvis approvals (experimental). |
 | `JARVIS_AGENT_EXECUTABLE` | `copilot` | Executable used only by `cli` or `auto` fallback. |
 | `JARVIS_EDITOR_EXECUTABLE` | `code` | VS Code executable used to open a repository's Copilot worker from the mobile UI. |
 | `JARVIS_POLICY` | built-in commit/push approval policy | Additional plain text sent to every agent task. Jarvis does not enforce it. |
