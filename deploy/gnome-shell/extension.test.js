@@ -510,3 +510,79 @@ test('disable discards queued statuses and old completions cannot corrupt a new 
   assert.equal(extension._activeStatusRequests, 0);
   assert.equal(currentActor.jarvisRepositoryStatus.branch, 'fresh');
 });
+
+const quickChatTransitions = runInNewContext(
+  `${source.replace(/^import .*;\n/gm, '').replace('export default class', 'class')}\nquickChatTransitions;`,
+  { Extension: class {}, GObject: { registerClass: (value) => value }, PanelMenu: { Button: class {} } },
+);
+const quickChat = (id, state, pendingApprovals = 0) => ({ id, name: `Chat ${id}`, createdAt: new Date().toISOString(),
+  pendingApprovals, task: { state, latestAction: `action ${id}` } });
+// Values created inside the vm context have a different Object prototype.
+const plain = (value) => JSON.parse(JSON.stringify(value));
+
+test('quick chat transitions stay silent on the first poll and report new approvals and finished turns', () => {
+  const first = quickChatTransitions(null, [quickChat('a', 'running', 1)]);
+  assert.equal(first.events.length, 0);
+  const second = quickChatTransitions(first.states, [quickChat('a', 'running', 2), quickChat('b', 'running')]);
+  assert.deepEqual(plain(second.events.map(({ kind, chat }) => [kind, chat.id])), [['needs-you', 'a']]);
+  const third = quickChatTransitions(second.states, [quickChat('a', 'running', 0), quickChat('b', 'completed')]);
+  assert.deepEqual(plain(third.events.map(({ kind, chat }) => [kind, chat.id])), [['replied', 'b']]);
+});
+
+function quickFixture() {
+  const { extension, responses } = fixture();
+  const notifications = [];
+  const opened = [];
+  const fetches = [];
+  extension._indicator = { menu: { isOpen: false, close() { this.closed = true; } } };
+  extension._needsYouDot = { visible: false };
+  extension._notify = (title, body, url, quiet = false) => notifications.push({ title, body, url, quiet });
+  extension._openUrl = (url) => opened.push(url);
+  extension._fetch = async (path, method = 'GET', _timeout, _session, body) => {
+    fetches.push({ path, method, body });
+    return responses.get(method === 'POST' ? `POST ${path}` : path) ?? null;
+  };
+  return { extension, responses, notifications, opened, fetches };
+}
+
+test('polls quick chats, shows the needs-you dot, and notifies only on changes', async () => {
+  const { extension, responses, notifications } = quickFixture();
+  responses.set('quick-chats', [quickChat('a', 'running', 1)]);
+  await extension._refreshQuickChats();
+  assert.equal(extension._needsYouDot.visible, true);
+  assert.equal(notifications.length, 0);
+
+  responses.set('quick-chats', [quickChat('a', 'completed', 0)]);
+  await extension._refreshQuickChats();
+  assert.equal(extension._needsYouDot.visible, false);
+  assert.deepEqual(notifications, [{ title: 'Replied: Chat a', body: 'action a', url: 'http://127.0.0.1:3210/quick/a', quiet: true }]);
+
+  responses.delete('quick-chats');
+  await extension._refreshQuickChats();
+  assert.equal(extension._quickChats, null);
+  assert.equal(extension._needsYouDot.visible, false);
+});
+
+test('dispatches a quick chat from the menu without opening a window', async () => {
+  const { extension, responses, notifications, opened, fetches } = quickFixture();
+  let text = '  Empty my trash  ';
+  extension._quickEntry = { get_text: () => text, set_text: (value) => { text = value; } };
+  responses.set('POST quick-chats', { id: 'new', name: 'Empty my trash' });
+  responses.set('quick-chats', []);
+  await extension._dispatchQuickChat();
+  assert.deepEqual(plain(fetches[0]), { path: 'quick-chats', method: 'POST', body: { prompt: 'Empty my trash' } });
+  assert.equal(text, '');
+  assert.equal(extension._indicator.menu.closed, true);
+  assert.deepEqual(notifications, [{ title: 'Quick chat started', body: 'Empty my trash', url: 'http://127.0.0.1:3210/quick/new', quiet: false }]);
+  assert.deepEqual(opened, []);
+});
+
+test('reports a failed dispatch and ignores an empty prompt', async () => {
+  const { extension, notifications, fetches } = quickFixture();
+  extension._quickEntry = { get_text: () => '   ', set_text() {} };
+  await extension._dispatchQuickChat();
+  assert.equal(fetches.length, 0);
+  extension._quickEntry = { get_text: () => 'Do it', set_text() {} };
+  await extension._dispatchQuickChat();
+  assert.equal(notifications[0].title, 'Quick chat failed');
+});

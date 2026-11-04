@@ -6,7 +6,9 @@ import Soup from 'gi://Soup?version=3.0';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
+import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import { Extension } from 'resource:///org/gnome/shell/extensions/extension.js';
 
 const POLL_INTERVAL_SECONDS = 2;
@@ -14,6 +16,9 @@ const CREDIT_POLL_INTERVAL_SECONDS = 60;
 const REQUEST_TIMEOUT_SECONDS = 5;
 const REPOSITORY_STATUS_TIMEOUT_SECONDS = 35;
 const REPOSITORY_STATUS_CONCURRENCY = 2;
+const QUICK_CHAT_TIMEOUT_SECONDS = 20;
+const QUICK_MENU_LIMIT = 5;
+const ACTIVE_TASK_STATES = ['starting', 'running', 'stopping'];
 const DASHBOARD_URL = 'http://127.0.0.1:3210/';
 const REPOSITORY_HEARTS = [
   '❤️', '🧡', '💛', '💚', '💙', '💜', '🤎', '🖤', '🤍', '🩷', '🩵', '🩶',
@@ -35,6 +40,36 @@ function percent(used, total) {
   return total > 0 ? Math.round((used / total) * 100) : 0;
 }
 
+function quickChatUrl(id) {
+  return `${DASHBOARD_URL}quick/${encodeURIComponent(id)}`;
+}
+
+function quickChatState(chat) {
+  return { pending: chat.pendingApprovals ?? 0, active: ACTIVE_TASK_STATES.includes(chat.task?.state) };
+}
+
+// Compares two polls; the first poll (no previous states) only records state.
+function quickChatTransitions(previous, chats) {
+  const states = new Map();
+  const events = [];
+  for (const chat of chats) {
+    const state = quickChatState(chat);
+    states.set(chat.id, state);
+    if (!previous) continue;
+    const before = previous.get(chat.id);
+    if (state.pending > (before?.pending ?? 0)) events.push({ kind: 'needs-you', chat });
+    else if (before?.active && !state.active) events.push({ kind: 'replied', chat });
+  }
+  return { states, events };
+}
+
+function shortAge(createdAt, now = Date.now()) {
+  const minutes = Math.max(0, Math.floor((now - new Date(createdAt).getTime()) / 60000));
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 24 ? `${hours}h` : `${Math.floor(hours / 24)}d`;
+}
+
 const JarvisIndicator = GObject.registerClass(
 class JarvisIndicator extends PanelMenu.Button {
   _init() {
@@ -51,8 +86,13 @@ export default class JarvisSystemStatusExtension extends Extension {
     this._activeStatusRequests = 0;
     this._indicator = new JarvisIndicator();
     this._box = new St.BoxLayout({ style_class: 'panel-status-menu-box' });
-    this._dashboard = this._clickableLabel('🏳️‍⚧️', () => this._openUrl(DASHBOARD_URL));
-    this._dashboard.jarvisTooltipText = 'Open Jarvis';
+    this._dashboard = this._clickableLabel('🏳️‍⚧️', () => this._openUrl(DASHBOARD_URL), () => this._indicator?.menu.toggle());
+    this._dashboard.jarvisTooltipText = 'Open Jarvis · right-click for a quick chat';
+    this._needsYouDot = new St.Label({ text: '●', y_align: Clutter.ActorAlign.CENTER, visible: false,
+      style: 'color: #efbd49; font-size: 7pt; margin-left: -3px; margin-right: 3px;' });
+    this._quickChats = null;
+    this._quickChatStates = null;
+    this._quickChatsRefreshInFlight = false;
     this._cpu = this._clickableLabel('CPU --%', () => this._launchHtop());
     this._memory = this._clickableLabel('RAM --%', () => this._launchHtop());
     this._creditText = 'CR --';
@@ -74,6 +114,7 @@ export default class JarvisSystemStatusExtension extends Extension {
       () => { if (this._bridge === bridge) bridge.unexport(); },
     );
     this._box.add_child(this._dashboard);
+    this._box.add_child(this._needsYouDot);
     this._box.add_child(this._cpu);
     this._box.add_child(new St.Label({ text: '  ', y_align: Clutter.ActorAlign.CENTER }));
     this._box.add_child(this._memory);
@@ -81,10 +122,12 @@ export default class JarvisSystemStatusExtension extends Extension {
     this._box.add_child(this._credits);
     this._box.add_child(this._workersBox);
     this._indicator.add_child(this._box);
+    this._buildQuickMenu();
     Main.panel.addToStatusArea(this.uuid, this._indicator, 0, 'right');
     this._refreshMetrics();
     this._refreshCredits();
     this._refreshWorkers();
+    this._refreshQuickChats();
     this._metricsTimer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, POLL_INTERVAL_SECONDS, () => {
       this._refreshMetrics();
       return GLib.SOURCE_CONTINUE;
@@ -95,6 +138,7 @@ export default class JarvisSystemStatusExtension extends Extension {
     });
     this._workersTimer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, POLL_INTERVAL_SECONDS, () => {
       this._refreshWorkers();
+      this._refreshQuickChats();
       return GLib.SOURCE_CONTINUE;
     });
   }
@@ -127,6 +171,15 @@ export default class JarvisSystemStatusExtension extends Extension {
     this._repositoryActors = null;
     this._workerWindows = null;
     this._workersRefreshInFlight = false;
+    this._needsYouDot = null;
+    this._quickEntry = null;
+    this._quickStatus = null;
+    this._quickRecent = null;
+    this._quickChats = null;
+    this._quickChatStates = null;
+    this._quickChatsRefreshInFlight = false;
+    this._notificationSource?.destroy();
+    this._notificationSource = null;
     const bridge = this._bridge;
     this._bridge = null;
     if (this._bridgeBusOwner) Gio.bus_unown_name(this._bridgeBusOwner);
@@ -140,16 +193,116 @@ export default class JarvisSystemStatusExtension extends Extension {
     if (isCodeWindow(window)) this._workerWindows.set(workerId, window);
   }
 
-  _clickableLabel(text, activate) {
+  _clickableLabel(text, activate, secondary) {
     const label = new St.Label({ text, y_align: Clutter.ActorAlign.CENTER, reactive: true, track_hover: true });
     label.add_style_class_name('jarvis-status-item');
     label.connect('notify::hover', () => this._syncTooltip(label));
     label.connect('button-press-event', (_actor, event) => {
+      if (secondary && event.get_button() === Clutter.BUTTON_SECONDARY) {
+        secondary();
+        return Clutter.EVENT_STOP;
+      }
       if (event.get_button() !== Clutter.BUTTON_PRIMARY) return Clutter.EVENT_PROPAGATE;
       activate();
       return Clutter.EVENT_STOP;
     });
     return label;
+  }
+
+  _buildQuickMenu() {
+    const menu = this._indicator.menu;
+    const entryItem = new PopupMenu.PopupBaseMenuItem({ reactive: false, can_focus: false });
+    this._quickEntry = new St.Entry({ hint_text: 'Ask Jarvis…', can_focus: true, x_expand: true, style: 'min-width: 300px;' });
+    this._quickEntry.clutter_text.connect('activate', () => { void this._dispatchQuickChat(); });
+    entryItem.add_child(this._quickEntry);
+    menu.addMenuItem(entryItem);
+    this._quickStatus = new PopupMenu.PopupMenuItem('Jarvis is not running', { reactive: false, can_focus: false });
+    menu.addMenuItem(this._quickStatus);
+    menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+    this._quickRecent = new PopupMenu.PopupMenuSection();
+    menu.addMenuItem(this._quickRecent);
+    menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+    const open = new PopupMenu.PopupMenuItem('Open Jarvis');
+    open.connect('activate', () => this._openUrl(DASHBOARD_URL));
+    menu.addMenuItem(open);
+    menu.connect('open-state-changed', (_menu, isOpen) => {
+      if (!isOpen) return;
+      this._renderQuickMenu();
+      if (this._quickEntry?.reactive) this._quickEntry.grab_key_focus();
+    });
+    this._renderQuickMenu();
+  }
+
+  _renderQuickMenu() {
+    if (!this._quickRecent) return;
+    const online = Array.isArray(this._quickChats);
+    this._quickEntry.reactive = online;
+    this._quickEntry.clutter_text.editable = online;
+    this._quickStatus.visible = !online;
+    this._quickRecent.removeAll();
+    const chats = online ? this._quickChats.slice(0, QUICK_MENU_LIMIT) : [];
+    if (online && chats.length === 0) {
+      this._quickRecent.addMenuItem(new PopupMenu.PopupMenuItem('No quick chats yet', { reactive: false, can_focus: false }));
+    }
+    for (const chat of chats) {
+      const state = quickChatState(chat);
+      const item = new PopupMenu.PopupMenuItem(chat.name);
+      const color = state.pending ? '#efbd49' : state.active ? '#48cf80' : '#888888';
+      item.insert_child_at_index(new St.Label({ text: state.pending || state.active ? '●' : '○', y_align: Clutter.ActorAlign.CENTER,
+        style: `color: ${color}; margin-right: 8px;` }), 1);
+      item.add_child(new St.Label({ text: shortAge(chat.createdAt), x_expand: true, x_align: Clutter.ActorAlign.END,
+        y_align: Clutter.ActorAlign.CENTER, style: 'color: #999999; margin-left: 12px;' }));
+      item.connect('activate', () => this._openUrl(quickChatUrl(chat.id)));
+      this._quickRecent.addMenuItem(item);
+    }
+  }
+
+  async _dispatchQuickChat() {
+    const prompt = this._quickEntry?.get_text().trim();
+    if (!prompt) return;
+    this._quickEntry.set_text('');
+    this._indicator?.menu.close();
+    const chat = await this._fetch('quick-chats', 'POST', QUICK_CHAT_TIMEOUT_SECONDS, this._session, { prompt });
+    if (!this._indicator) return;
+    if (chat?.id) this._notify('Quick chat started', chat.name, quickChatUrl(chat.id));
+    else this._notify('Quick chat failed', 'Jarvis did not start the chat. Open Jarvis to retry.', DASHBOARD_URL);
+    this._refreshQuickChats();
+  }
+
+  async _refreshQuickChats() {
+    if (this._quickChatsRefreshInFlight) return;
+    const session = this._session;
+    this._quickChatsRefreshInFlight = true;
+    try {
+      const chats = await this._fetch('quick-chats');
+      if (!this._indicator || this._session !== session) return;
+      this._quickChats = Array.isArray(chats) ? chats : null;
+      if (this._quickChats) {
+        const { states, events } = quickChatTransitions(this._quickChatStates, this._quickChats);
+        this._quickChatStates = states;
+        for (const { kind, chat } of events) {
+          if (kind === 'needs-you') this._notify(`Needs you: ${chat.name}`, chat.task?.latestAction ?? 'An approval is waiting', quickChatUrl(chat.id));
+          else this._notify(`Replied: ${chat.name}`, chat.task?.latestAction ?? 'The agent finished its turn', quickChatUrl(chat.id), true);
+        }
+      }
+      if (this._needsYouDot) this._needsYouDot.visible = Boolean(this._quickChats?.some((chat) => quickChatState(chat).pending > 0));
+      if (this._indicator.menu?.isOpen) this._renderQuickMenu();
+    } finally {
+      if (this._session === session) this._quickChatsRefreshInFlight = false;
+    }
+  }
+
+  // GNOME banners never take keyboard focus; clicking one opens the chat.
+  _notify(title, body, url, quiet = false) {
+    if (!this._notificationSource) {
+      this._notificationSource = new MessageTray.Source({ title: 'Jarvis', iconName: 'dialog-information-symbolic' });
+      this._notificationSource.connect('destroy', () => { this._notificationSource = null; });
+      Main.messageTray.add(this._notificationSource);
+    }
+    const notification = new MessageTray.Notification({ source: this._notificationSource, title, body,
+      urgency: quiet ? MessageTray.Urgency.LOW : MessageTray.Urgency.NORMAL });
+    notification.connect('activated', () => this._openUrl(url));
+    this._notificationSource.addNotification(notification);
   }
 
   _syncTooltip(actor) {
@@ -185,10 +338,13 @@ export default class JarvisSystemStatusExtension extends Extension {
     }
   }
 
-  async _fetch(path, method = 'GET', timeoutSeconds = REQUEST_TIMEOUT_SECONDS, session = this._session) {
+  async _fetch(path, method = 'GET', timeoutSeconds = REQUEST_TIMEOUT_SECONDS, session = this._session, body = undefined) {
     if (!session) return null;
     const message = Soup.Message.new('GET', `${DASHBOARD_URL}api/${path}`);
     message.set_method(method);
+    if (body !== undefined) {
+      message.set_request_body_from_bytes('application/json', new GLib.Bytes(new TextEncoder().encode(JSON.stringify(body))));
+    }
     const cancellable = Gio.Cancellable.new();
     let timeout = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, timeoutSeconds, () => {
       cancellable.cancel();
