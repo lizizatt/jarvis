@@ -586,3 +586,89 @@ test('reports a failed dispatch and ignores an empty prompt', async () => {
   await extension._dispatchQuickChat();
   assert.equal(notifications[0].title, 'Quick chat failed');
 });
+
+const idleCallbacks = [];
+const fakeShell = {
+  monitors: [], workAreas: [], windows: [], focused: null, workspace: { id: 'active' },
+};
+const tiling = runInNewContext(
+  `${source.replace(/^import .*;\n/gm, '').replace('export default class', 'class')}\n({ JarvisSystemStatusExtension, tileLayout, allocateWindows });`,
+  {
+    Extension: class {}, GObject: { registerClass: (value) => value }, PanelMenu: { Button: class {} },
+    Meta: { WindowType: { NORMAL: 0, DIALOG: 3 }, MaximizeFlags: { BOTH: 3 } },
+    GLib: { PRIORITY_DEFAULT_IDLE: 200, SOURCE_REMOVE: false, idle_add: (_priority, callback) => idleCallbacks.push(callback) },
+    Main: { layoutManager: { get monitors() { return fakeShell.monitors; }, getWorkAreaForMonitor: (index) => fakeShell.workAreas[index] } },
+    global: {
+      display: { list_all_windows: () => fakeShell.windows, get_focus_window: () => fakeShell.focused },
+      workspace_manager: { get_active_workspace: () => fakeShell.workspace },
+    },
+  },
+);
+
+function fakeWindow(title, overrides = {}) {
+  const window = {
+    title, wmClass: 'Code', type: 0, skipTaskbar: false, rect: { x: 10, y: 10, width: 800, height: 600 }, maximized: 0,
+    fullscreen: false, minimized: false, workspace: { id: 'other' }, alive: true, raised: 0, monitor: null, ...overrides,
+    get_title() { return this.title; }, get_wm_class() { return this.wmClass; }, get_window_type() { return this.type; },
+    is_skip_taskbar() { return this.skipTaskbar; }, get_frame_rect() { return { ...this.rect }; }, get_maximized() { return this.maximized; },
+    is_fullscreen() { return this.fullscreen; }, get_workspace() { return this.workspace; }, is_on_all_workspaces() { return false; },
+    get_compositor_private() { return this.alive ? {} : null; }, unminimize() { this.minimized = false; }, minimize() { this.minimized = true; },
+    unmake_fullscreen() { this.fullscreen = false; }, make_fullscreen() { this.fullscreen = true; },
+    unmaximize() { this.maximized = 0; }, maximize(flags) { this.maximized = flags; },
+    change_workspace(workspace) { this.workspace = workspace; }, move_to_monitor(index) { this.monitor = index; },
+    move_resize_frame(_user, x, y, width, height) { this.rect = { x, y, width, height }; }, raise() { this.raised++; },
+  };
+  return window;
+}
+
+test('tile layout splits windows across every display in proportion to its size, left to right', () => {
+  const big = { x: 1920, y: 0, width: 3840, height: 2100 };
+  const small = { x: 0, y: 0, width: 1920, height: 1050 };
+  assert.deepEqual(plain(tiling.allocateWindows(5, [small, big])), [1, 4]);
+  const rects = plain(tiling.tileLayout(5, [big, small]));
+  assert.deepEqual(rects.map((rect) => rect.monitor), [1, 0, 0, 0, 0]);
+  assert.deepEqual(rects[0], { x: 6, y: 6, width: 1908, height: 1038, monitor: 1 });
+  assert.deepEqual(rects.slice(1).map(({ x, y }) => [x, y]), [[1926, 6], [3843, 6], [1926, 1053], [3843, 1053]]);
+  assert.ok(rects.every((rect) => rect.width >= 400 && rect.height >= 270));
+  assert.deepEqual(plain(tiling.tileLayout(1, [small, big])).map((rect) => rect.monitor), [1]);
+});
+
+test('ctrl-click tiles every VS Code window onto the active workspace without changing focus, and restores', () => {
+  fakeShell.monitors = [{}, {}];
+  fakeShell.workAreas = [{ x: 0, y: 32, width: 1920, height: 1048 }, { x: 1920, y: 0, width: 1920, height: 1080 }];
+  const planner = fakeWindow('main.cpp - planner - Visual Studio Code', { maximized: 3 });
+  const jarvis = fakeWindow('tasks.ts - jarvis - Visual Studio Code', { minimized: true });
+  const loose = fakeWindow('Untitled-1 - Visual Studio Code', { fullscreen: true });
+  const dialog = fakeWindow('Open Folder', { type: 3 });
+  const terminal = fakeWindow('bash', { wmClass: 'gnome-terminal' });
+  fakeShell.windows = [loose, dialog, terminal, jarvis, planner];
+  fakeShell.focused = terminal;
+  const extension = new tiling.JarvisSystemStatusExtension();
+  const notices = [];
+  extension._notify = (title) => notices.push(title);
+  extension._workerWindows = new Map();
+  extension._repositoryActors = new Map([
+    ['planner', { jarvisWorker: { workerId: 'w1', windowName: 'planner', workspaceRoots: ['/src/planner'] } }],
+    ['jarvis', { jarvisWorker: { workerId: 'w2', windowName: 'jarvis', workspaceRoots: ['/src/jarvis'] } }],
+  ]);
+
+  extension._toggleTiling();
+  assert.equal(planner.maximized, 0);
+  assert.equal(jarvis.minimized, false);
+  assert.equal(loose.fullscreen, false);
+  assert.ok([planner, jarvis, loose].every((window) => window.workspace === fakeShell.workspace));
+  idleCallbacks.splice(0).forEach((callback) => callback());
+  assert.deepEqual([planner, jarvis, loose].map((window) => window.monitor), [0, 1, 1]);
+  assert.deepEqual(plain(planner.rect), { x: 6, y: 38, width: 1908, height: 1036 });
+  assert.equal(dialog.monitor, null);
+  assert.equal(terminal.monitor, null);
+  assert.equal(terminal.raised, 1);
+  assert.equal(notices[0], 'Tiled 3 Copilot windows');
+
+  extension._toggleTiling();
+  assert.deepEqual(plain(planner.rect), { x: 10, y: 10, width: 800, height: 600 });
+  assert.equal(planner.maximized, 3);
+  assert.equal(jarvis.minimized, true);
+  assert.equal(loose.fullscreen, true);
+  assert.equal(planner.workspace.id, 'other');
+});

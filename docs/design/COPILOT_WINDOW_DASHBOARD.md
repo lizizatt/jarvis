@@ -1,6 +1,13 @@
 # Copilot Window Dashboard
 
-Status: feasibility study, 2026-11-04.
+Status: implemented 2026-11-04 on branch `quick-chat-approvals` (see [Implementation](#implementation)); the study below is unchanged.
+
+## Implementation
+
+- Every normal VS Code window is tiled (not dialogs or skip-taskbar windows), so tiling does not depend on window identity. Identity only orders the tiles: windows matched to registered repositories (focus-time capture, then title) come first in heart order, the rest follow by title. The `window.title` marker is not needed.
+- Windows are split across all monitors in proportion to work-area size, filled left to right, in a grid per monitor with a 6 px gap and VS Code's 400×270 minimum.
+- Moves happen in an idle callback after unmaximize, then each window is raised and the previously focused window is raised again; nothing is activated.
+- Ctrl-click again restores frame rect, workspace, maximize, fullscreen and minimize state. The saved layout is dropped on disable.
 
 ## Goal
 

@@ -2,6 +2,7 @@ import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
+import Meta from 'gi://Meta';
 import Soup from 'gi://Soup?version=3.0';
 import St from 'gi://St';
 
@@ -18,6 +19,10 @@ const REPOSITORY_STATUS_TIMEOUT_SECONDS = 35;
 const REPOSITORY_STATUS_CONCURRENCY = 2;
 const QUICK_CHAT_TIMEOUT_SECONDS = 20;
 const QUICK_MENU_LIMIT = 5;
+const TILE_GAP = 6;
+// VS Code's own minimum window size (WindowMinimumSize in vs/platform/window).
+const TILE_MIN_WIDTH = 400;
+const TILE_MIN_HEIGHT = 270;
 const ACTIVE_TASK_STATES = ['starting', 'running', 'stopping'];
 const DASHBOARD_URL = 'http://127.0.0.1:3210/';
 const REPOSITORY_HEARTS = [
@@ -86,8 +91,11 @@ export default class JarvisSystemStatusExtension extends Extension {
     this._activeStatusRequests = 0;
     this._indicator = new JarvisIndicator();
     this._box = new St.BoxLayout({ style_class: 'panel-status-menu-box' });
-    this._dashboard = this._clickableLabel('🏳️‍⚧️', () => this._openUrl(DASHBOARD_URL), () => this._indicator?.menu.toggle());
-    this._dashboard.jarvisTooltipText = 'Open Jarvis · right-click for a quick chat';
+    this._dashboard = this._clickableLabel('🏳️‍⚧️', (event) => {
+      if (event.get_state() & Clutter.ModifierType.CONTROL_MASK) this._toggleTiling();
+      else this._openUrl(DASHBOARD_URL);
+    }, () => this._indicator?.menu.toggle());
+    this._dashboard.jarvisTooltipText = 'Open Jarvis · right-click for a quick chat · Ctrl-click to tile Copilot windows';
     this._needsYouDot = new St.Label({ text: '●', y_align: Clutter.ActorAlign.CENTER, visible: false,
       style: 'color: #efbd49; font-size: 7pt; margin-left: -3px; margin-right: 3px;' });
     this._quickChats = null;
@@ -180,6 +188,7 @@ export default class JarvisSystemStatusExtension extends Extension {
     this._quickChatsRefreshInFlight = false;
     this._notificationSource?.destroy();
     this._notificationSource = null;
+    this._tileState = null;
     const bridge = this._bridge;
     this._bridge = null;
     if (this._bridgeBusOwner) Gio.bus_unown_name(this._bridgeBusOwner);
@@ -203,7 +212,7 @@ export default class JarvisSystemStatusExtension extends Extension {
         return Clutter.EVENT_STOP;
       }
       if (event.get_button() !== Clutter.BUTTON_PRIMARY) return Clutter.EVENT_PROPAGATE;
-      activate();
+      activate(event);
       return Clutter.EVENT_STOP;
     });
     return label;
@@ -563,12 +572,124 @@ export default class JarvisSystemStatusExtension extends Extension {
     return false;
   }
 
+  _toggleTiling() {
+    if (this._tileState) this._restoreTiling();
+    else this._tileCopilotWindows();
+  }
+
+  // Every normal VS Code window counts; registered repositories come first, in heart order.
+  _copilotWindows() {
+    const windows = global.display.list_all_windows()
+      .filter((window) => isCodeWindow(window) && window.get_window_type() === Meta.WindowType.NORMAL && !window.is_skip_taskbar());
+    const ordered = [];
+    for (const actor of this._repositoryActors?.values() ?? []) {
+      const worker = actor.jarvisWorker;
+      if (!worker) continue;
+      const registered = this._workerWindows?.get(worker.workerId);
+      const names = [worker.windowName, ...(worker.workspaceRoots ?? []).map((root) => root.split('/').pop())]
+        .filter((value) => typeof value === 'string' && value.trim()).map((value) => value.trim().toLocaleLowerCase());
+      const match = windows.includes(registered) && !ordered.includes(registered) ? registered
+        : windows.find((window) => !ordered.includes(window) && windowTitleMatches(window.get_title(), names));
+      if (match) ordered.push(match);
+    }
+    const rest = windows.filter((window) => !ordered.includes(window))
+      .sort((left, right) => (left.get_title() ?? '').localeCompare(right.get_title() ?? ''));
+    return [...ordered, ...rest];
+  }
+
+  _tileCopilotWindows() {
+    const windows = this._copilotWindows();
+    if (windows.length === 0) {
+      this._notify('No Copilot windows to tile', 'Open a VS Code window first.', DASHBOARD_URL, true);
+      return;
+    }
+    const monitors = Main.layoutManager.monitors.map((_monitor, index) => index);
+    const areas = monitors.map((index) => Main.layoutManager.getWorkAreaForMonitor(index));
+    const rects = tileLayout(windows.length, areas.map(({ x, y, width, height }) => ({ x, y, width, height })));
+    const workspace = global.workspace_manager.get_active_workspace();
+    const focused = global.display.get_focus_window();
+    this._tileState = windows.map((window) => ({ window, rect: window.get_frame_rect(), maximized: window.get_maximized(),
+      fullscreen: window.is_fullscreen(), minimized: window.minimized, workspace: window.get_workspace() }));
+    for (const window of windows) {
+      if (window.minimized) window.unminimize();
+      if (window.is_fullscreen()) window.unmake_fullscreen();
+      if (window.get_maximized()) window.unmaximize(Meta.MaximizeFlags.BOTH);
+      if (!window.is_on_all_workspaces() && window.get_workspace() !== workspace) window.change_workspace(workspace);
+    }
+    // Mutter applies unmaximize asynchronously; move once it has settled.
+    GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+      windows.forEach((window, index) => {
+        const rect = rects[index];
+        if (!window.get_compositor_private()) return;
+        window.move_to_monitor(rect.monitor);
+        window.move_resize_frame(false, rect.x, rect.y, rect.width, rect.height);
+        window.raise();
+      });
+      if (focused?.get_compositor_private()) focused.raise();
+      return GLib.SOURCE_REMOVE;
+    });
+    this._notify(`Tiled ${windows.length} Copilot window${windows.length === 1 ? '' : 's'}`,
+      `Across ${areas.length} display${areas.length === 1 ? '' : 's'}. Ctrl-click the flag again to restore.`, DASHBOARD_URL, true);
+  }
+
+  _restoreTiling() {
+    const state = this._tileState ?? [];
+    this._tileState = null;
+    for (const { window, rect, maximized, fullscreen, minimized, workspace } of state) {
+      if (!window.get_compositor_private()) continue;
+      if (workspace && !window.is_on_all_workspaces() && window.get_workspace() !== workspace) window.change_workspace(workspace);
+      window.move_resize_frame(false, rect.x, rect.y, rect.width, rect.height);
+      if (maximized) window.maximize(maximized);
+      if (fullscreen) window.make_fullscreen();
+      if (minimized) window.minimize();
+    }
+  }
+
 }
 
 function windowTitleMatches(title, names) {
   if (typeof title !== 'string' || !Array.isArray(names)) return false;
   const parts = title.split(' - ').map((part) => part.trim().toLocaleLowerCase());
   return names.some((name) => parts.includes(name));
+}
+
+// Splits windows across monitors in proportion to work-area size (largest remainder).
+function allocateWindows(count, areas) {
+  const sizes = areas.map((area) => Math.max(1, area.width * area.height));
+  const total = sizes.reduce((sum, size) => sum + size, 0);
+  const exact = sizes.map((size) => (count * size) / total);
+  const counts = exact.map(Math.floor);
+  const order = exact.map((value, index) => ({ index, remainder: value - Math.floor(value) }))
+    .sort((left, right) => right.remainder - left.remainder || sizes[right.index] - sizes[left.index]);
+  for (let missing = count - counts.reduce((sum, value) => sum + value, 0), next = 0; missing > 0; missing--, next++) {
+    counts[order[next % order.length].index]++;
+  }
+  return counts;
+}
+
+function gridRects(count, area, gap = TILE_GAP) {
+  if (count <= 0) return [];
+  let columns = Math.ceil(Math.sqrt(count));
+  let rows = Math.ceil(count / columns);
+  if (area.height > area.width && columns > rows) [columns, rows] = [rows, columns];
+  const rects = [];
+  const height = Math.max(TILE_MIN_HEIGHT, Math.floor((area.height - gap * (rows + 1)) / rows));
+  for (let row = 0; row < rows; row++) {
+    const inRow = Math.min(columns, count - row * columns);
+    const width = Math.max(TILE_MIN_WIDTH, Math.floor((area.width - gap * (inRow + 1)) / inRow));
+    for (let column = 0; column < inRow; column++) {
+      rects.push({ x: area.x + gap + column * (width + gap), y: area.y + gap + row * (height + gap), width, height });
+    }
+  }
+  return rects;
+}
+
+// Returns one rectangle per window, filling monitors left to right.
+function tileLayout(count, areas, gap = TILE_GAP) {
+  const ordered = areas.map((area, monitor) => ({ ...area, monitor }))
+    .sort((left, right) => left.x - right.x || left.y - right.y);
+  const counts = allocateWindows(count, ordered);
+  return ordered.flatMap((area, index) => gridRects(counts[index], area, gap).map((rect) => ({ ...rect, monitor: area.monitor })));
 }
 
 function isCodeWindow(window) {
