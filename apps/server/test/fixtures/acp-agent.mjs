@@ -51,6 +51,9 @@ async function runPrompt(sessionId, text) {
     const [directive, ...rest] = line.trim().replaceAll('$CWD', process.cwd()).split(' ');
     const value = rest.join(' ');
     if (directive === 'SAY') say(sessionId, value);
+    else if (directive === 'PROMPT') say(sessionId, text);
+    else if (directive === 'SESSION') say(sessionId, `session ${sessionId}`);
+    else if (directive === 'SLOW') await new Promise((resolve) => setTimeout(resolve, Number(value)));
     else if (directive === 'ENV') say(sessionId, JSON.stringify({ args, cwd: process.cwd(), tmpdir: process.env.TMPDIR ?? null }));
     else if (directive === 'SHELL') {
       await tool(sessionId, shell(value), () => {

@@ -1,4 +1,4 @@
-import type { Board, CopilotUsage, Deployment, DeploymentAction, HostMetrics, ModelMetadata, PortForward, PreviewFile, PullRequest, QuickChat, Repository, RepositoryStatus, RepositoryStatusFile, TaskEvent, TaskSummary, TerminalSession } from './types';
+import type { Board, CopilotUsage, Deployment, DeploymentAction, HostMetrics, ModelMetadata, PortForward, PreviewFile, PullRequest, QuickChat, Repository, RepositoryStatus, RepositoryStatusFile, TaskEvent, TaskSummary, TerminalSession, VoiceTurn } from './types';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const hasBody = init?.body !== undefined && init.body !== null;
@@ -8,7 +8,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   });
   if (!response.ok) {
     const body = await response.text();
-    throw new Error(body || `${response.status} ${response.statusText}`);
+    throw Object.assign(new Error(body || `${response.status} ${response.statusText}`), { status: response.status });
   }
   if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;
@@ -125,6 +125,14 @@ export const api = {
   deleteBoardCard: (section: string, column: string, card: string, group?: string) =>
     request<Board>('/api/board/cards', { method: 'DELETE', body: JSON.stringify({ section, column, group, card }) }),
   vapidKey: async () => ({ publicKey: (await request<{ vapidPublicKey: string }>('/api/config')).vapidPublicKey }),
+  voiceTranscribe: (wav: Blob) => request<{ text: string }>('/api/voice/transcribe', { method: 'POST', body: wav, headers: { 'Content-Type': 'audio/wav' } }),
+  voiceTurn: (text: string, sessionId?: string, signal?: AbortSignal) => request<VoiceTurn>('/api/voice/turns', { method: 'POST', body: JSON.stringify({ text, sessionId }), signal }),
+  voiceEnd: (sessionId: string) => request<void>(`/api/voice/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE', keepalive: true }),
+  voiceSpeech: async (text: string, signal?: AbortSignal) => {
+    const response = await fetch('/api/voice/speech', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }), signal });
+    if (!response.ok) throw new Error(await response.text() || `${response.status} ${response.statusText}`);
+    return response.blob();
+  },
   subscribePush: (subscription: PushSubscriptionJSON) => request<void>('/api/push/subscriptions', { method: 'POST', body: JSON.stringify(subscription) }),
   unsubscribePush: (endpoint: string) => request<void>('/api/push/subscriptions', { method: 'DELETE', body: JSON.stringify({ endpoint }) })
 };

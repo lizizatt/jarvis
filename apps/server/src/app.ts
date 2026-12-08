@@ -21,6 +21,7 @@ import { createSandbox, listSandboxIds, removeSandbox, sandboxSize } from './qui
 import { TaskManager, type ApprovalChoice } from './tasks.js';
 import { TerminalManager } from './terminals.js';
 import { ACTIVE_TASK_STATES, type Repository, type ServerConfig, type TaskOrigin } from './types.js';
+import { registerVoiceRoutes } from './voice-routes.js';
 import { WorkerManager } from './workers.js';
 
 interface IdParams { id: string }
@@ -110,6 +111,18 @@ export async function createApp(config: ServerConfig): Promise<FastifyInstance> 
   });
 
   const quickRoot = join(config.dataDir, 'quick-chats');
+  const latestTask = (repository: Repository) => {
+    const [task] = store.listTasks(repository.id);
+    if (!task) return null;
+    const summary = taskSummary(store, tasks, task);
+    return { state: summary.state, title: summary.title ?? null, latestAction: summary.latestAction ?? null,
+      updatedAt: summary.updatedAt, pendingApprovals: tasks.pendingApprovalCount(task.id) };
+  };
+  const voice = registerVoiceRoutes(app, config, () => ({
+    repositories: store.listRepositories().map((repository) => ({ name: repository.name, latestTask: latestTask(repository) })),
+    quickChats: store.listRepositories('quick').map((repository) => ({ name: repository.name, latestTask: latestTask(repository) })),
+  }));
+  app.addHook('onClose', async () => voice.close());
   await sweepQuickChats(store, quickRoot);
   const quickChatSummary = async (repository: Repository) => {
     const [latest] = store.listTasks(repository.id);

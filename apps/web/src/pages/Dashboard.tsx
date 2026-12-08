@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ArrowDown, ArrowUp, Download, GitBranch, MonitorUp, Sparkles, Square, SquareKanban } from 'lucide-react';
+import { ArrowDown, ArrowUp, Download, GitBranch, Mic, MonitorUp, Sparkles, Square, SquareKanban } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { api } from '../api';
 import { elapsed, useLoad, useVisiblePolling } from '../hooks';
@@ -52,7 +52,7 @@ export function Dashboard() {
 
   return <main className="page dashboard" data-testid="dashboard">
     <AmbientSigil />
-    <header className="page-heading"><h1 className="sr-only">Repositories</h1><SystemWidget /><div className="heading-actions"><Link to="/board" className="icon-button" aria-label="Work board" title="Work board"><SquareKanban /></Link><PwaControls /><button className="icon-button" aria-label="Space view" aria-pressed={spaceView} onClick={() => setSpaceView((current) => !current)}><Sparkles /></button></div></header>
+    <header className="page-heading"><h1 className="sr-only">Repositories</h1><SystemWidget /><div className="heading-actions"><Link to="/board" className="icon-button" aria-label="Work board" title="Work board"><SquareKanban /></Link><Link to="/voice" className="icon-button" aria-label="Voice" title="Voice"><Mic /></Link><PwaControls /><button className="icon-button" aria-label="Space view" aria-pressed={spaceView} onClick={() => setSpaceView((current) => !current)}><Sparkles /></button></div></header>
     {!spaceView && <>
     <QuickChatComposer />
     {(quickChats.data?.length ?? 0) > 0 && <>

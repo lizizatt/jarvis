@@ -26,6 +26,8 @@ The systemd services load `~/.config/jarvis/.env`. For foreground development, e
 | `JARVIS_MAX_STDERR_CHUNK_BYTES` | `65536` | Maximum buffered agent stderr chunk. |
 | `JARVIS_BOARD_FILE` | `$JARVIS_DATA_DIR/board.md` | Work board shown at `/board` and maintained by `tools/board.py`. Set the same value for agents that run the script. |
 | `JARVIS_PYTHON_EXECUTABLE` | `python3` | Interpreter that runs `tools/board.py refresh` for the board's resync button. Refreshing also needs an authenticated `gh` on the service's `PATH`. |
+| `JARVIS_VOICE_MODEL` | `claude-haiku-4.5` | Copilot CLI model for `/voice` answers. Set empty to use the CLI default. |
+| `JARVIS_VOICE_SOURCES` | unset | Comma-separated `name=url` JSON state sources for `/voice`, for example `device=http://127.0.0.1:8500/state`. See [Voice Interface](design/VOICE_INTERFACE.md#state-sources). |
 
 The installed service explicitly sets `JARVIS_AGENT_BACKEND=worker`; the Copilot CLI is not a production prerequisite. If choosing `auto` or `cli`, verify the executable and its authentication separately.
 
@@ -46,6 +48,8 @@ The default layout is:
   jarvis.sqlite3
   previews/<repository-id>/index.html
   terminal-host.sock
+  voice/                 empty working directory for voice answers
+  voice-models/          Whisper and Kokoro models, downloaded on first use (~165 MB)
 ```
 
 Repository paths are unique and one task may be active per repository. Treat the database as server-owned; stop both services before backup or manual repair.
@@ -58,7 +62,7 @@ For phone access, leave the server on localhost and use:
 tailscale serve --bg http://127.0.0.1:3210
 ```
 
-This supplies HTTPS required by PWA installation and Web Push. A LAN bind needs a separate trusted TLS reverse proxy. Never publish Jarvis to the public Internet: it exposes repository content and a shell running as the desktop user.
+This supplies HTTPS required by PWA installation, Web Push and the `/voice` microphone. A LAN bind needs a separate trusted TLS reverse proxy. Never publish Jarvis to the public Internet: it exposes repository content and a shell running as the desktop user.
 
 The installer also supervises Jam Assistant at `http://127.0.0.1:4173` and configures the private Tailscale Serve endpoint `https://<tailnet-host>:4173/`. It changes only the 4173 Serve mapping; the existing Jarvis HTTPS mapping on port 443 remains untouched. It never enables Tailscale Funnel.
 

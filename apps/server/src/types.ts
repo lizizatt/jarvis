@@ -1,3 +1,6 @@
+import type { SpeechEngine } from './speech.js';
+import type { VoiceSource } from './voice.js';
+
 export type TaskState = 'starting' | 'running' | 'stopping' | 'completed' | 'failed' | 'stopped' | 'interrupted';
 
 export type RepositoryKind = 'checkout' | 'quick';
@@ -63,6 +66,10 @@ export interface ServerConfig {
   boardFile?: string;
   boardScript?: string;
   pythonExecutable?: string;
+  voiceSources?: VoiceSource[];
+  voiceModel?: string;
+  voiceTimeoutMs?: number;
+  voiceSpeech?: SpeechEngine;
 }
 
 export const ACTIVE_TASK_STATES: TaskState[] = ['starting', 'running', 'stopping'];

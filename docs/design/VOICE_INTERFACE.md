@@ -2,7 +2,48 @@
 
 ## Status
 
-Proposed architecture and delivery scope. Kokoro ONNX with the `bm_lewis` voice is selected for prototype speech synthesis; wake-word and transcription adapters remain undecided.
+A read-only, push-to-talk voice mode is implemented at `/voice` (see [Current Implementation](#current-implementation)). The wake word, navigation, actions with confirmation and the global microphone described below remain proposals.
+
+## Current Implementation
+
+The user holds a button, speaks, and hears a short spoken answer about Jarvis state and any configured state sources. Typed questions use the same path. The assistant cannot act.
+
+```mermaid
+flowchart LR
+  Client[PWA /voice or relay] -->|16 kHz WAV| T[POST /api/voice/transcribe]
+  Client -->|text| Turn[POST /api/voice/turns]
+  Turn --> Sources[jarvis + JARVIS_VOICE_SOURCES]
+  Turn --> CLI[copilot --acp, no tools]
+  Client -->|one sentence| S[POST /api/voice/speech]
+```
+
+| Endpoint | Request | Response |
+| --- | --- | --- |
+| `POST /api/voice/transcribe` | `audio/wav` body: 16-bit PCM or 32-bit float, 0.2–60 s, at most 6 MB. Send 16 kHz mono; higher rates are low-pass filtered and downsampled | `{ text }`; `503` if the speech model fails to load |
+| `POST /api/voice/turns` | `{ text, sessionId? }`; omit `sessionId` to start a conversation | `{ sessionId, reply, sources: [{ name, ok, fetchedAt, error? }] }`; `404` unknown session (start a new one), `409` session busy, `502`/`504` assistant failure or timeout, `503` shutting down |
+| `DELETE /api/voice/sessions/:id` | | `204`, or `404` |
+| `POST /api/voice/speech` | `{ text }`, at most 600 characters | `audio/wav` (24 kHz mono); call once per sentence and play while fetching the next. `503` with `Retry-After` when four syntheses are already queued |
+| `GET /api/voice/state` | | The snapshot a turn would see |
+
+- **Speech:** Whisper `base.en` and Kokoro `bm_lewis` run in-process on the CPU through transformers.js and kokoro-js. Models download to `~/.jarvis/voice-models` on first use. One job runs at a time; a transcription goes ahead of queued syntheses, and queued work is dropped if its client disconnects. On the development laptop a sentence transcribes in about a second and synthesis runs at about 0.8× real time.
+- **Assistant:** each turn starts `copilot --acp` in `~/.jarvis/voice` with `--available-tools=<nonexistent>`, which disables every built-in tool, plus `--disable-builtin-mcps`. Jarvis also denies any permission request. The first turn sends the voice instructions; every turn sends a fresh state snapshot followed by the user's words. Conversations live in memory, expire after an hour idle, and the least recently used idle one is dropped when 50 are open. Clients should start a new conversation on `404`.
+- **Client:** the PWA records with `MediaRecorder`, resamples to 16 kHz WAV with `OfflineAudioContext`, and releases the microphone when the button is released, loses focus, or the page is hidden. Recording stops after 55 seconds. A reply that arrives after the page is hidden is shown but not spoken. Leaving the page cancels the pending turn and ends the conversation. The microphone needs HTTPS or localhost.
+
+### State Sources
+
+`JARVIS_VOICE_SOURCES=name=url,...` lists HTTP endpoints that Jarvis fetches on every turn, alongside the built-in `jarvis` source (repositories, quick chats and their latest task).
+
+A source must answer `GET` within 2 seconds with a JSON body of at most 32 KB; Jarvis stops reading at the limit and does not follow redirects. Any JSON shape works; the model reads it as data. Include units in field names (`speedKnots`, `headingDeg`) and timestamps or an age so the assistant can say when data is stale. A failed or slow source is reported as unavailable rather than failing the turn.
+
+### Client Integration
+
+A local app, such as a headset relay, can use voice without Jarvis changes:
+
+1. Serve its decoded telemetry as a voice state source on loopback, for example `http://127.0.0.1:8500/state`, and add it to `JARVIS_VOICE_SOURCES`.
+2. Forward headset audio as 16 kHz mono WAV to `/api/voice/transcribe`, then the text to `/api/voice/turns`, then each reply sentence to `/api/voice/speech`, all on `127.0.0.1:3210`. Reuse one `sessionId` per headset connection, start a new one on `404`, and `DELETE` it when the headset disconnects. The headset page cannot call Jarvis directly because it is served over HTTPS by the relay.
+3. Keep voice traffic out of any client liveness watchdog.
+
+Voice answers are read-only. Proposing commands, such as a route, needs a separate design in which the relay validates the proposal and a human approves it before anything reaches the device.
 
 ## Goal
 

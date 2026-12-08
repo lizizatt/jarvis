@@ -124,3 +124,6 @@ export interface Deployment {
   warning?: string;
   detail?: string;
 }
+
+export interface VoiceSourceStatus { name: string; ok: boolean; fetchedAt: string; error?: string }
+export interface VoiceTurn { sessionId: string; reply: string; sources: VoiceSourceStatus[] }
