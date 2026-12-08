@@ -184,18 +184,25 @@ function EntryInspector({ event, onClose }: { event: PresentedEvent; onClose: ()
   </div>;
 }
 
+// The CLI can reuse one tool-call id for several permission requests, so a later question reopens it.
 function answeredIds(events: TaskEvent[]): Set<string> {
-  return new Set(events.flatMap((event) => {
-    const wire = event as PresentedEvent;
-    return (wire.kind === 'answer' || wire.kind === 'approval' || wire.type === 'approval') && typeof wire.questionId === 'string' ? [wire.questionId] : [];
-  }));
+  const answered = new Set<string>();
+  for (const wire of events as PresentedEvent[]) {
+    if (typeof wire.questionId !== 'string') continue;
+    if (wire.type === 'question') answered.delete(wire.questionId);
+    else if (wire.kind === 'answer' || wire.kind === 'approval' || wire.type === 'approval') answered.add(wire.questionId);
+  }
+  return answered;
 }
 
 export function PendingApprovals({ events, onAnswer, disabled = false }: { events: TaskEvent[];
   onAnswer: (text: string, questionId?: string, approval?: boolean) => void; disabled?: boolean }) {
   const answered = answeredIds(events);
-  const pending = (events as PresentedEvent[]).filter((event) => event.type === 'question' && event.requiresApproval
-    && typeof event.questionId === 'string' && !answered.has(event.questionId));
+  const latest = new Map<string, PresentedEvent>();
+  for (const event of events as PresentedEvent[]) {
+    if (event.type === 'question' && event.requiresApproval && typeof event.questionId === 'string') latest.set(event.questionId, event);
+  }
+  const pending = [...latest].filter(([id]) => !answered.has(id)).map(([, event]) => event);
   if (!pending.length) return null;
   return <div className="pending-approvals" id="pending" data-testid="pending-approvals">
     {pending.map((wire, index) => {

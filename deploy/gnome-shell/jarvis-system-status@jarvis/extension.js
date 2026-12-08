@@ -25,6 +25,7 @@ const TILE_MIN_WIDTH = 400;
 const TILE_MIN_HEIGHT = 270;
 const ACTIVE_TASK_STATES = ['starting', 'running', 'stopping'];
 const DASHBOARD_URL = 'http://127.0.0.1:3210/';
+const BOARD_URL = `${DASHBOARD_URL}board`;
 const REPOSITORY_HEARTS = [
   '❤️', '🧡', '💛', '💚', '💙', '💜', '🤎', '🖤', '🤍', '🩷', '🩵', '🩶',
   '💖', '💗', '💓', '💞', '💕', '💘', '💝', '💟', '❤️‍🔥', '❤️‍🩹',
@@ -91,11 +92,9 @@ export default class JarvisSystemStatusExtension extends Extension {
     this._activeStatusRequests = 0;
     this._indicator = new JarvisIndicator();
     this._box = new St.BoxLayout({ style_class: 'panel-status-menu-box' });
-    this._dashboard = this._clickableLabel('🏳️‍⚧️', (event) => {
-      if (event.get_state() & Clutter.ModifierType.CONTROL_MASK) this._toggleTiling();
-      else this._openUrl(DASHBOARD_URL);
-    }, () => this._indicator?.menu.toggle());
-    this._dashboard.jarvisTooltipText = 'Open Jarvis · right-click for a quick chat · Ctrl-click to tile Copilot windows';
+    this._dashboard = this._clickableLabel('🏳️‍⚧️', (event) => this._pressFlag(event),
+      () => this._indicator?.menu.toggle());
+    this._dashboard.jarvisTooltipText = 'Open Jarvis · right-click for a quick chat · Ctrl-click to tile Copilot windows (Ctrl-drag onto a display to tile there) · Alt-click for the work board';
     this._needsYouDot = new St.Label({ text: '●', y_align: Clutter.ActorAlign.CENTER, visible: false,
       style: 'color: #efbd49; font-size: 7pt; margin-left: -3px; margin-right: 3px;' });
     this._quickChats = null;
@@ -152,6 +151,7 @@ export default class JarvisSystemStatusExtension extends Extension {
   }
 
   disable() {
+    this._finishFlagDrag();
     if (this._metricsTimer) GLib.Source.remove(this._metricsTimer);
     if (this._creditsTimer) GLib.Source.remove(this._creditsTimer);
     if (this._workersTimer) GLib.Source.remove(this._workersTimer);
@@ -200,6 +200,75 @@ export default class JarvisSystemStatusExtension extends Extension {
     if (typeof workerId !== 'string' || !focused || !this._workerWindows) return;
     const window = global.display.get_focus_window();
     if (isCodeWindow(window)) this._workerWindows.set(workerId, window);
+  }
+
+  _pressFlag(event) {
+    const modifiers = event.get_state();
+    if (modifiers & Clutter.ModifierType.CONTROL_MASK) this._startFlagDrag(event.get_coords());
+    else this._activateFlag(modifiers);
+  }
+
+  // Ctrl-press grabs the pointer: release without dragging toggles tiling across every display,
+  // release after dragging tiles onto the display under the pointer.
+  _startFlagDrag([x, y]) {
+    const actor = this._dashboard;
+    if (this._flagDrag || !actor) return;
+    const drag = { actor, x, y, moved: false, ghost: null, grab: global.stage.grab(actor), handlers: [] };
+    this._flagDrag = drag;
+    drag.handlers.push(actor.connect('motion-event', (_actor, event) => {
+      this._moveFlagDrag(event.get_coords());
+      return Clutter.EVENT_STOP;
+    }));
+    drag.handlers.push(actor.connect('button-release-event', (_actor, event) => {
+      if (event.get_button() !== Clutter.BUTTON_PRIMARY) return Clutter.EVENT_STOP;
+      this._endFlagDrag(event.get_coords());
+      return Clutter.EVENT_STOP;
+    }));
+    drag.handlers.push(actor.connect('key-press-event', (_actor, event) => {
+      if (event.get_key_symbol() === Clutter.KEY_Escape) this._finishFlagDrag();
+      return Clutter.EVENT_STOP;
+    }));
+  }
+
+  _moveFlagDrag([x, y]) {
+    const drag = this._flagDrag;
+    if (!drag) return;
+    const threshold = St.Settings.get().drag_threshold;
+    if (!drag.moved && Math.abs(x - drag.x) <= threshold && Math.abs(y - drag.y) <= threshold) return;
+    drag.moved = true;
+    if (!drag.ghost) {
+      this._tooltip?.hide();
+      drag.ghost = new St.Label({ text: '🏳️‍⚧️', style_class: 'jarvis-flag-drag' });
+      Main.uiGroup.add_child(drag.ghost);
+    }
+    drag.ghost.set_position(x + 8, y + 8);
+  }
+
+  _endFlagDrag([x, y]) {
+    const drag = this._finishFlagDrag();
+    if (!drag) return;
+    if (!drag.moved) {
+      this._toggleTiling();
+      return;
+    }
+    const monitor = monitorAt(x, y, Main.layoutManager.monitors);
+    if (monitor >= 0) this._tileCopilotWindows(monitor);
+  }
+
+  _finishFlagDrag() {
+    const drag = this._flagDrag;
+    this._flagDrag = null;
+    if (!drag) return null;
+    for (const id of drag.handlers) drag.actor.disconnect(id);
+    drag.grab.dismiss();
+    drag.ghost?.destroy();
+    return drag;
+  }
+
+  _activateFlag(modifiers) {
+    if (modifiers & Clutter.ModifierType.CONTROL_MASK) this._toggleTiling();
+    else if (modifiers & Clutter.ModifierType.MOD1_MASK) this._openUrl(BOARD_URL);
+    else this._openUrl(DASHBOARD_URL);
   }
 
   _clickableLabel(text, activate, secondary) {
@@ -597,19 +666,26 @@ export default class JarvisSystemStatusExtension extends Extension {
     return [...ordered, ...rest];
   }
 
-  _tileCopilotWindows() {
+  // Tiles onto one monitor index, or across every monitor when omitted.
+  _tileCopilotWindows(only) {
     const windows = this._copilotWindows();
     if (windows.length === 0) {
       this._notify('No Copilot windows to tile', 'Open a VS Code window first.', DASHBOARD_URL, true);
       return;
     }
-    const monitors = Main.layoutManager.monitors.map((_monitor, index) => index);
-    const areas = monitors.map((index) => Main.layoutManager.getWorkAreaForMonitor(index));
-    const rects = tileLayout(windows.length, areas.map(({ x, y, width, height }) => ({ x, y, width, height })));
+    const monitors = only === undefined ? Main.layoutManager.monitors.map((_monitor, index) => index) : [only];
+    const areas = monitors.map((monitor) => {
+      const { x, y, width, height } = Main.layoutManager.getWorkAreaForMonitor(monitor);
+      return { x, y, width, height, monitor };
+    });
+    const rects = tileLayout(windows.length, areas);
     const workspace = global.workspace_manager.get_active_workspace();
     const focused = global.display.get_focus_window();
-    this._tileState = windows.map((window) => ({ window, rect: window.get_frame_rect(), maximized: window.get_maximized(),
-      fullscreen: window.is_fullscreen(), minimized: window.minimized, workspace: window.get_workspace() }));
+    // Re-tiling an already tiled set keeps each window's original placement for restore.
+    const saved = new Map((this._tileState ?? []).map((entry) => [entry.window, entry]));
+    this._tileState = windows.map((window) => saved.get(window) ?? { window, rect: window.get_frame_rect(),
+      maximized: window.get_maximized(), fullscreen: window.is_fullscreen(), minimized: window.minimized,
+      workspace: window.get_workspace() });
     for (const window of windows) {
       if (window.minimized) window.unminimize();
       if (window.is_fullscreen()) window.unmake_fullscreen();
@@ -618,18 +694,21 @@ export default class JarvisSystemStatusExtension extends Extension {
     }
     // Mutter applies unmaximize asynchronously; move once it has settled.
     GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+      const time = global.get_current_time();
       windows.forEach((window, index) => {
         const rect = rects[index];
         if (!window.get_compositor_private()) return;
         window.move_to_monitor(rect.monitor);
         window.move_resize_frame(false, rect.x, rect.y, rect.width, rect.height);
-        window.raise();
+        window.activate(time);
       });
-      if (focused?.get_compositor_private()) focused.raise();
+      // Re-focusing a non-Code window would raise it back over the tiles.
+      if (windows.includes(focused) && focused.get_compositor_private()) focused.activate(time);
       return GLib.SOURCE_REMOVE;
     });
     this._notify(`Tiled ${windows.length} Copilot window${windows.length === 1 ? '' : 's'}`,
-      `Across ${areas.length} display${areas.length === 1 ? '' : 's'}. Ctrl-click the flag again to restore.`, DASHBOARD_URL, true);
+      `${only === undefined ? `Across ${areas.length} display${areas.length === 1 ? '' : 's'}` : `On display ${only + 1}`}. Ctrl-click the flag again to restore.`,
+      DASHBOARD_URL, true);
   }
 
   _restoreTiling() {
@@ -684,9 +763,15 @@ function gridRects(count, area, gap = TILE_GAP) {
   return rects;
 }
 
+function monitorAt(x, y, monitors) {
+  return monitors.findIndex((monitor) => x >= monitor.x && x < monitor.x + monitor.width
+    && y >= monitor.y && y < monitor.y + monitor.height);
+}
+
 // Returns one rectangle per window, filling monitors left to right.
+// An area's `monitor` defaults to its array index.
 function tileLayout(count, areas, gap = TILE_GAP) {
-  const ordered = areas.map((area, monitor) => ({ ...area, monitor }))
+  const ordered = areas.map((area, monitor) => ({ monitor, ...area }))
     .sort((left, right) => left.x - right.x || left.y - right.y);
   const counts = allocateWindows(count, ordered);
   return ordered.flatMap((area, index) => gridRects(counts[index], area, gap).map((rect) => ({ ...rect, monitor: area.monitor })));

@@ -342,6 +342,18 @@ export class TaskManager {
     return this.store.getTask(taskId)!;
   }
 
+  setAllowAll(taskId: string, enabled: boolean): Task {
+    this.store.setAllowAll(taskId, enabled);
+    if (enabled) {
+      for (const pending of [...this.approvals.values()].filter((candidate) => candidate.taskId === taskId)) {
+        this.approvals.delete(approvalKey(taskId, pending.questionId));
+        this.emit(taskId, 'approval', { questionId: pending.questionId, decision: 'allow', by: 'policy', auto: 'allow all' });
+        pending.resolve({ optionId: pending.allowOptionId });
+      }
+    }
+    return this.store.getTask(taskId)!;
+  }
+
   private cancelApprovals(taskId: string): void {
     for (const pending of [...this.approvals.values()].filter((candidate) => candidate.taskId === taskId)) {
       this.approvals.delete(approvalKey(taskId, pending.questionId));
@@ -437,8 +449,9 @@ export class TaskManager {
       this.emit(turn.taskId, 'approval', { ...summary, decision: 'deny', by: 'policy', reason: decision.reason });
       return Promise.resolve({ optionId: rejectOptionId });
     }
-    if (decision.action === 'allow') {
-      this.emit(turn.taskId, 'approval', { ...summary, decision: 'allow', by: 'policy', auto: decision.reason });
+    if (decision.action === 'allow' || this.store.getTask(turn.taskId)?.allowAll) {
+      const auto = decision.action === 'allow' ? decision.reason : 'allow all';
+      this.emit(turn.taskId, 'approval', { ...summary, decision: 'allow', by: 'policy', auto });
       return Promise.resolve({ optionId: allowOptionId });
     }
     const suggestion = suggestRule(request, {});
@@ -458,8 +471,15 @@ export class TaskManager {
     return { mode: repository.kind === 'quick' ? 'sandbox' : 'repository', root: repository.path,
       shellCwd: turn.shellCwd ?? repository.path,
       userUrls: this.store.listUserMessageTexts(turn.taskId).flatMap(extractUrls),
-      rules: this.store.listApprovalRules(turn.taskId) };
+      rules: this.store.listApprovalRules(turn.taskId),
+      readOnlyCommands: boardReadCommands(this.config.boardScript, this.config.pythonExecutable) };
   }
+}
+
+function boardReadCommands(script: string | undefined, python = 'python3'): string[][] {
+  if (!script) return [];
+  return [...new Set(['python3', python])].flatMap((executable) =>
+    ['age', 'path', 'jira'].map((subcommand) => [executable, script, subcommand]));
 }
 
 function approvalKey(taskId: string, questionId: string): string { return `${taskId}\0${questionId}`; }

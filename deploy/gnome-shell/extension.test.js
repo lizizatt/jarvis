@@ -42,7 +42,7 @@ const Extension = runInNewContext(
     Extension: class {},
     GObject: { registerClass: (value) => value },
     PanelMenu: { Button: class {} },
-    Clutter: { DesaturateEffect: class {} },
+    Clutter: { DesaturateEffect: class {}, ModifierType: { CONTROL_MASK: 4, MOD1_MASK: 8 } },
     Gio,
     GLib,
     Soup,
@@ -545,6 +545,17 @@ function quickFixture() {
   return { extension, responses, notifications, opened, fetches };
 }
 
+test('flag click opens Jarvis, Alt-click opens the work board, and Ctrl-click tiles', () => {
+  const { extension, opened } = quickFixture();
+  let tiled = 0;
+  extension._toggleTiling = () => { tiled++; };
+  extension._activateFlag(0);
+  extension._activateFlag(8);
+  extension._activateFlag(4 | 8);
+  assert.deepEqual(opened, ['http://127.0.0.1:3210/', 'http://127.0.0.1:3210/board']);
+  assert.equal(tiled, 1);
+});
+
 test('polls quick chats, shows the needs-you dot, and notifies only on changes', async () => {
   const { extension, responses, notifications } = quickFixture();
   responses.set('quick-chats', [quickChat('a', 'running', 1)]);
@@ -588,17 +599,31 @@ test('reports a failed dispatch and ignores an empty prompt', async () => {
 });
 
 const idleCallbacks = [];
+const activations = [];
 const fakeShell = {
   monitors: [], workAreas: [], windows: [], focused: null, workspace: { id: 'active' },
 };
+const ghosts = [];
+const grabs = [];
 const tiling = runInNewContext(
-  `${source.replace(/^import .*;\n/gm, '').replace('export default class', 'class')}\n({ JarvisSystemStatusExtension, tileLayout, allocateWindows });`,
+  `${source.replace(/^import .*;\n/gm, '').replace('export default class', 'class')}\n({ JarvisSystemStatusExtension, tileLayout, allocateWindows, monitorAt });`,
   {
     Extension: class {}, GObject: { registerClass: (value) => value }, PanelMenu: { Button: class {} },
+    Clutter: { ModifierType: { CONTROL_MASK: 4, MOD1_MASK: 8 }, BUTTON_PRIMARY: 1, EVENT_STOP: true, KEY_Escape: 0xff1b },
+    St: {
+      Settings: { get: () => ({ drag_threshold: 8 }) },
+      Label: class { constructor(props) { Object.assign(this, props); ghosts.push(this); }
+        set_position(x, y) { this.position = [x, y]; } destroy() { this.destroyed = true; } },
+    },
     Meta: { WindowType: { NORMAL: 0, DIALOG: 3 }, MaximizeFlags: { BOTH: 3 } },
     GLib: { PRIORITY_DEFAULT_IDLE: 200, SOURCE_REMOVE: false, idle_add: (_priority, callback) => idleCallbacks.push(callback) },
-    Main: { layoutManager: { get monitors() { return fakeShell.monitors; }, getWorkAreaForMonitor: (index) => fakeShell.workAreas[index] } },
+    Main: {
+      uiGroup: { add_child(child) { child.added = true; } },
+      layoutManager: { get monitors() { return fakeShell.monitors; }, getWorkAreaForMonitor: (index) => fakeShell.workAreas[index] },
+    },
     global: {
+      get_current_time: () => 42,
+      stage: { grab(actor) { const grab = { actor, dismiss() { this.dismissed = true; } }; grabs.push(grab); return grab; } },
       display: { list_all_windows: () => fakeShell.windows, get_focus_window: () => fakeShell.focused },
       workspace_manager: { get_active_workspace: () => fakeShell.workspace },
     },
@@ -608,7 +633,7 @@ const tiling = runInNewContext(
 function fakeWindow(title, overrides = {}) {
   const window = {
     title, wmClass: 'Code', type: 0, skipTaskbar: false, rect: { x: 10, y: 10, width: 800, height: 600 }, maximized: 0,
-    fullscreen: false, minimized: false, workspace: { id: 'other' }, alive: true, raised: 0, monitor: null, ...overrides,
+    fullscreen: false, minimized: false, workspace: { id: 'other' }, alive: true, monitor: null, ...overrides,
     get_title() { return this.title; }, get_wm_class() { return this.wmClass; }, get_window_type() { return this.type; },
     is_skip_taskbar() { return this.skipTaskbar; }, get_frame_rect() { return { ...this.rect }; }, get_maximized() { return this.maximized; },
     is_fullscreen() { return this.fullscreen; }, get_workspace() { return this.workspace; }, is_on_all_workspaces() { return false; },
@@ -616,7 +641,8 @@ function fakeWindow(title, overrides = {}) {
     unmake_fullscreen() { this.fullscreen = false; }, make_fullscreen() { this.fullscreen = true; },
     unmaximize() { this.maximized = 0; }, maximize(flags) { this.maximized = flags; },
     change_workspace(workspace) { this.workspace = workspace; }, move_to_monitor(index) { this.monitor = index; },
-    move_resize_frame(_user, x, y, width, height) { this.rect = { x, y, width, height }; }, raise() { this.raised++; },
+    move_resize_frame(_user, x, y, width, height) { this.rect = { x, y, width, height }; },
+    activate(time) { activations.push([this.title, time]); },
   };
   return window;
 }
@@ -633,7 +659,7 @@ test('tile layout splits windows across every display in proportion to its size,
   assert.deepEqual(plain(tiling.tileLayout(1, [small, big])).map((rect) => rect.monitor), [1]);
 });
 
-test('ctrl-click tiles every VS Code window onto the active workspace without changing focus, and restores', () => {
+test('ctrl-click tiles every VS Code window onto the active workspace, brings each to the front, and restores', () => {
   fakeShell.monitors = [{}, {}];
   fakeShell.workAreas = [{ x: 0, y: 32, width: 1920, height: 1048 }, { x: 1920, y: 0, width: 1920, height: 1080 }];
   const planner = fakeWindow('main.cpp - planner - Visual Studio Code', { maximized: 3 });
@@ -657,12 +683,13 @@ test('ctrl-click tiles every VS Code window onto the active workspace without ch
   assert.equal(jarvis.minimized, false);
   assert.equal(loose.fullscreen, false);
   assert.ok([planner, jarvis, loose].every((window) => window.workspace === fakeShell.workspace));
+  activations.length = 0;
   idleCallbacks.splice(0).forEach((callback) => callback());
   assert.deepEqual([planner, jarvis, loose].map((window) => window.monitor), [0, 1, 1]);
   assert.deepEqual(plain(planner.rect), { x: 6, y: 38, width: 1908, height: 1036 });
   assert.equal(dialog.monitor, null);
   assert.equal(terminal.monitor, null);
-  assert.equal(terminal.raised, 1);
+  assert.deepEqual(plain(activations), [[planner.title, 42], [jarvis.title, 42], [loose.title, 42]]);
   assert.equal(notices[0], 'Tiled 3 Copilot windows');
 
   extension._toggleTiling();
@@ -671,4 +698,100 @@ test('ctrl-click tiles every VS Code window onto the active workspace without ch
   assert.equal(jarvis.minimized, true);
   assert.equal(loose.fullscreen, true);
   assert.equal(planner.workspace.id, 'other');
+});
+
+test('tiling returns focus to a focused VS Code window and skips closed ones', () => {
+  fakeShell.monitors = [{}];
+  fakeShell.workAreas = [{ x: 0, y: 0, width: 1920, height: 1080 }];
+  const first = fakeWindow('a - one - Visual Studio Code');
+  const closed = fakeWindow('b - two - Visual Studio Code');
+  const focused = fakeWindow('c - three - Visual Studio Code');
+  fakeShell.windows = [first, closed, focused];
+  fakeShell.focused = focused;
+  const extension = new tiling.JarvisSystemStatusExtension();
+  extension._notify = () => {};
+  extension._repositoryActors = new Map();
+  extension._tileCopilotWindows();
+  closed.alive = false;
+  activations.length = 0;
+  idleCallbacks.splice(0).forEach((callback) => callback());
+  assert.deepEqual(plain(activations.map(([title]) => title)), [first.title, focused.title, focused.title]);
+});
+
+function fakeFlag() {
+  const handlers = new Map();
+  let nextId = 1;
+  return {
+    handlers,
+    connect(signal, callback) { const id = nextId++; handlers.set(id, { signal, callback }); return id; },
+    disconnect(id) { handlers.delete(id); },
+    emit(signal, event) { for (const { signal: name, callback } of [...handlers.values()]) if (name === signal) callback(this, event); },
+  };
+}
+const pointerEvent = (x, y, extra = {}) => ({ get_coords: () => [x, y], get_state: () => 4, get_button: () => 1, ...extra });
+
+test('monitorAt finds the display under a point', () => {
+  const monitors = [{ x: 0, y: 0, width: 1920, height: 1080 }, { x: 1920, y: 0, width: 3840, height: 2160 }];
+  assert.equal(tiling.monitorAt(10, 10, monitors), 0);
+  assert.equal(tiling.monitorAt(1920, 2000, monitors), 1);
+  assert.equal(tiling.monitorAt(100, 1500, monitors), -1);
+});
+
+test('ctrl-drag onto a display tiles only there; re-tiling keeps the original placement; plain ctrl-click restores', () => {
+  fakeShell.monitors = [{ x: 0, y: 0, width: 1920, height: 1080 }, { x: 1920, y: 0, width: 1920, height: 1080 }];
+  fakeShell.workAreas = [{ x: 0, y: 32, width: 1920, height: 1048 }, { x: 1920, y: 0, width: 1920, height: 1080 }];
+  const one = fakeWindow('a - one - Visual Studio Code');
+  const two = fakeWindow('b - two - Visual Studio Code', { maximized: 3 });
+  fakeShell.windows = [one, two];
+  fakeShell.focused = null;
+  const extension = new tiling.JarvisSystemStatusExtension();
+  const notices = [];
+  extension._notify = (title, body) => notices.push(body);
+  extension._repositoryActors = new Map();
+  const flag = fakeFlag();
+  extension._dashboard = flag;
+  const drag = (x, y) => {
+    extension._pressFlag(pointerEvent(1800, 10));
+    flag.emit('motion-event', pointerEvent(x, y));
+    flag.emit('button-release-event', pointerEvent(x, y));
+    idleCallbacks.splice(0).forEach((callback) => callback());
+  };
+
+  ghosts.length = 0;
+  drag(2500, 600);
+  assert.deepEqual([one.monitor, two.monitor], [1, 1]);
+  assert.ok([one, two].every((window) => window.rect.x >= 1920));
+  assert.match(notices.at(-1), /^On display 2\./);
+  assert.equal(ghosts.length, 1);
+  assert.equal(ghosts[0].destroyed, true);
+  assert.equal(grabs.at(-1).dismissed, true);
+  assert.equal(flag.handlers.size, 0);
+
+  drag(400, 600);
+  assert.deepEqual([one.monitor, two.monitor], [0, 0]);
+  assert.ok([one, two].every((window) => window.rect.x < 1920));
+
+  extension._pressFlag(pointerEvent(1800, 10));
+  flag.emit('motion-event', pointerEvent(1803, 12));
+  flag.emit('button-release-event', pointerEvent(1803, 12));
+  assert.deepEqual(plain(one.rect), { x: 10, y: 10, width: 800, height: 600 });
+  assert.equal(two.maximized, 3);
+  assert.equal(extension._tileState, null);
+  assert.equal(ghosts.length, 2);
+});
+
+test('escape cancels a ctrl-drag without tiling', () => {
+  fakeShell.windows = [fakeWindow('a - one - Visual Studio Code')];
+  const extension = new tiling.JarvisSystemStatusExtension();
+  extension._notify = () => {};
+  extension._repositoryActors = new Map();
+  const flag = fakeFlag();
+  extension._dashboard = flag;
+  extension._pressFlag(pointerEvent(1800, 10));
+  flag.emit('motion-event', pointerEvent(2500, 600));
+  flag.emit('key-press-event', { get_key_symbol: () => 0xff1b });
+  assert.equal(flag.handlers.size, 0);
+  assert.equal(grabs.at(-1).dismissed, true);
+  assert.equal(ghosts.at(-1).destroyed, true);
+  assert.equal(extension._tileState, undefined);
 });

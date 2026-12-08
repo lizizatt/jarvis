@@ -1,4 +1,4 @@
-import type { CopilotUsage, Deployment, DeploymentAction, HostMetrics, ModelMetadata, PortForward, PreviewFile, PullRequest, QuickChat, Repository, RepositoryStatus, RepositoryStatusFile, TaskEvent, TaskSummary, TerminalSession } from './types';
+import type { Board, CopilotUsage, Deployment, DeploymentAction, HostMetrics, ModelMetadata, PortForward, PreviewFile, PullRequest, QuickChat, Repository, RepositoryStatus, RepositoryStatusFile, TaskEvent, TaskSummary, TerminalSession } from './types';
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const hasBody = init?.body !== undefined && init.body !== null;
@@ -96,6 +96,8 @@ export const api = {
   events: async (taskId: string, after = 0) => collection(await request<TaskEvent[] | { events: TaskEvent[] }>(`/api/tasks/${taskId}/events?after=${after}`)),
   message: async (taskId: string, message: string, kind: 'follow_up' | 'answer' | 'approval' = 'follow_up', questionId?: string) =>
     task(await request<WireTask>(`/api/tasks/${taskId}/messages`, { method: 'POST', body: JSON.stringify({ prompt: message, kind, questionId }) })),
+  setAllowAll: async (taskId: string, enabled: boolean) =>
+    task(await request<WireTask>(`/api/tasks/${taskId}/allow-all`, { method: 'PUT', body: JSON.stringify({ enabled }) })),
   stop: async (taskId: string) => task(await request<WireTask>(`/api/tasks/${taskId}/stop`, { method: 'POST', body: JSON.stringify({ confirmed: true, stoppedBy: 'pwa' }) })),
   deleteTask: (taskId: string) => request<void>(`/api/tasks/${taskId}`, { method: 'DELETE' }),
   diff: (id: string, mode: 'worktree' | 'staged') => requestText(`/api/repositories/${id}/diff?staged=${mode === 'staged'}`),
@@ -118,6 +120,10 @@ export const api = {
   deployments: () => request<Deployment[]>('/api/deployments'),
   deploymentAction: (id: string, action: DeploymentAction) => request<{ accepted: true; scheduled: boolean }>(`/api/deployments/${id}/actions`, { method: 'POST', body: JSON.stringify({ action }) }),
   health: () => request<{ ok: true }>('/api/health'),
+  board: () => request<Board>('/api/board'),
+  refreshBoard: () => request<Board>('/api/board/refresh', { method: 'POST' }),
+  deleteBoardCard: (section: string, column: string, card: string, group?: string) =>
+    request<Board>('/api/board/cards', { method: 'DELETE', body: JSON.stringify({ section, column, group, card }) }),
   vapidKey: async () => ({ publicKey: (await request<{ vapidPublicKey: string }>('/api/config')).vapidPublicKey }),
   subscribePush: (subscription: PushSubscriptionJSON) => request<void>('/api/push/subscriptions', { method: 'POST', body: JSON.stringify(subscription) }),
   unsubscribePush: (endpoint: string) => request<void>('/api/push/subscriptions', { method: 'DELETE', body: JSON.stringify({ endpoint }) })

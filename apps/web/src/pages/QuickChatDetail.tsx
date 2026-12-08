@@ -41,7 +41,7 @@ export function QuickChatDetail() {
       <button key={value} className={tab === value ? 'active' : ''} onClick={() => setTab(value)} data-testid={`tab-${value}`}><Icon size={18} />{label}</button>)}</nav>
     <div className="detail-content">
       {deleteError && <div className="notice error" role="alert">{deleteError}</div>}
-      {tab === 'chat' && (data.task ? <TaskPanel task={data.task} onTaskChange={updateTask} pinApprovals /> : <div className="empty">This chat has no conversation.</div>)}
+      {tab === 'chat' && (data.task ? <TaskPanel task={data.task} onTaskChange={updateTask} pinApprovals enterSends /> : <div className="empty">This chat has no conversation.</div>)}
       {tab === 'files' && <DiffPanel repositoryId={id} />}
     </div>
   </main>;

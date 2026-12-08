@@ -28,6 +28,7 @@ export interface Task {
   exitCode: number | null;
   modelId: string;
   agentSessionId?: string | null;
+  allowAll?: boolean;
 }
 
 export interface TaskEvent {
@@ -59,6 +60,9 @@ export interface ServerConfig {
   quickChatReadableDirs?: string[];
   quickChatInstructionDirs?: string[];
   quickChatClaudeSkillsDir?: string;
+  boardFile?: string;
+  boardScript?: string;
+  pythonExecutable?: string;
 }
 
 export const ACTIVE_TASK_STATES: TaskState[] = ['starting', 'running', 'stopping'];

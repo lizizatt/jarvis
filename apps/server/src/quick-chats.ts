@@ -17,8 +17,11 @@ This folder is a disposable Jarvis sandbox. It is deleted when the user deletes 
   into ~/.copilot/skills or emptying the trash. Do that work in place.
 - Never leave anything the user wants to keep only in this folder. Say where you put it.
 - If the request is ambiguous, stop and ask. The user replies in this chat.
-- Anything outside this folder needs the user's approval. Prefer one clear command
-  over a chain, and say why you need it, so the approval card is easy to judge.
+- Reading is pre-approved almost everywhere: files, searches, read-only shell commands
+  such as cat, grep, rg, git log/diff/show and gh pr view/list. Look things up freely.
+- Writing outside this folder, running other programs and fetching links the user did
+  not give need the user's approval. Prefer one clear command over a chain, and say
+  why you need it, so the approval card is easy to judge.
 - If the user denies a request, say what you were trying to do and ask how to proceed.
 `;
 

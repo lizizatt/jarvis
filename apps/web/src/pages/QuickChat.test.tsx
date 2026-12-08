@@ -95,3 +95,22 @@ test('pins pending approvals above the composer and folds auto approvals into to
   expect(fetchMock).toHaveBeenCalledWith('/api/tasks/task-1/messages', expect.objectContaining({ method: 'POST',
     body: JSON.stringify({ prompt: 'Allow gio trash here', kind: 'approval', questionId: 'b' }) }));
 });
+
+test('keeps an approval pending when the CLI reuses an auto-approved tool call id', async () => {
+  history.pushState({}, '', '/quick/chat-1');
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url === '/api/quick-chats/chat-1') return new Response(JSON.stringify(chat({ pendingApprovals: 1, task: { ...chat().task, state: 'running' } })));
+    if (url.startsWith('/api/tasks/task-1/events')) return new Response(JSON.stringify([
+      event(1, 'agent_event', { type: 'tool-started', toolCallId: 'c', name: 'write_file', input: { path: '/x/board.md' } }),
+      event(2, 'approval', { questionId: 'c', toolKind: 'read', decision: 'allow', by: 'policy', auto: 'rule' }),
+      event(3, 'question', { questionId: 'c', requiresApproval: true, title: 'Edit file', toolKind: 'edit', paths: ['/x/board.md'],
+        reason: 'Writes outside the sandbox', choices: ['Allow once', 'Deny'], prompt: 'Writes outside the sandbox' }),
+    ]));
+    return new Response('{}');
+  }));
+  render(<App />);
+  const pending = await screen.findByTestId('pending-approvals');
+  expect(within(pending).getAllByRole('region', { name: 'Approval needed' })).toHaveLength(1);
+  expect(within(pending).getByText('Writes outside the sandbox')).toBeVisible();
+});

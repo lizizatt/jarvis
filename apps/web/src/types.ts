@@ -11,6 +11,8 @@ export interface TaskSummary {
   finishedAt?: string;
   nativeSessionId?: string;
   modelId: string;
+  /** null when the backend does not route approvals through Jarvis. */
+  allowAll?: boolean | null;
 }
 
 export interface ModelMetadata {
@@ -93,6 +95,21 @@ export interface PreviewFile { path: string; kind: 'readme' | 'html' }
 export interface TerminalSession { id: string; name?: string; status?: 'new' | 'running' | 'exited'; columns?: number; rows?: number }
 export interface CopilotUsage { creditsUsed: number; quotaResetDate: string; timestamp: string }
 export interface PortForward { port: number; url: string }
+export interface BoardGroup { title: string; cards: string[] }
+export interface BoardColumn { title: string; cards: string[]; groups?: BoardGroup[] }
+export interface BoardSection { title: string; columns: BoardColumn[] }
+export interface Board {
+  title: string;
+  repo: string | null;
+  jira: string | null;
+  wiki: string | null;
+  prsRefreshed: string | null;
+  workUpdated: string | null;
+  stale: { prs: boolean; work: boolean };
+  sections: BoardSection[];
+  path: string;
+  tool: string | null;
+}
 export type DeploymentAction = 'start' | 'stop' | 'restart';
 export type DeploymentState = 'running' | 'stopped' | 'starting' | 'stopping' | 'failed' | 'unavailable';
 export interface Deployment {

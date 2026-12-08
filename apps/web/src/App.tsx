@@ -7,7 +7,8 @@ const Settings = lazy(() => import('./pages/Settings').then((module) => ({ defau
 const TaskHistory = lazy(() => import('./pages/TaskHistory').then((module) => ({ default: module.TaskHistory })));
 const SystemDetail = lazy(() => import('./pages/SystemDetail').then((module) => ({ default: module.SystemDetail })));
 const QuickChatDetail = lazy(() => import('./pages/QuickChatDetail').then((module) => ({ default: module.QuickChatDetail })));
+const Board = lazy(() => import('./pages/Board').then((module) => ({ default: module.Board })));
 
 export function App() {
-  return <BrowserRouter><Suspense fallback={<main className="page"><div className="empty">Loading workspace…</div></main>}><Routes><Route path="/" element={<Dashboard />} /><Route path="/repositories/:id" element={<RepositoryDetail />} /><Route path="/repositories/:id/history" element={<TaskHistory />} /><Route path="/settings" element={<Settings />} /><Route path="/system" element={<SystemDetail />} /><Route path="/quick/:id" element={<QuickChatDetail />} /><Route path="*" element={<Navigate to="/" replace />} /></Routes></Suspense></BrowserRouter>;
+  return <BrowserRouter><Suspense fallback={<main className="page"><div className="empty">Loading workspace…</div></main>}><Routes><Route path="/" element={<Dashboard />} /><Route path="/repositories/:id" element={<RepositoryDetail />} /><Route path="/repositories/:id/history" element={<TaskHistory />} /><Route path="/settings" element={<Settings />} /><Route path="/system" element={<SystemDetail />} /><Route path="/quick/:id" element={<QuickChatDetail />} /><Route path="/board" element={<Board />} /><Route path="*" element={<Navigate to="/" replace />} /></Routes></Suspense></BrowserRouter>;
 }

@@ -24,6 +24,8 @@ The systemd services load `~/.config/jarvis/.env`. For foreground development, e
 | `JARVIS_JAM_ASSISTANT_TAILSCALE_PORT` | `4173` | Tailnet-only HTTPS Serve port managed by the Jam Assistant service. |
 | `JARVIS_MAX_JSON_LINE_BYTES` | `1048576` | Maximum JSON-encoded task event size. |
 | `JARVIS_MAX_STDERR_CHUNK_BYTES` | `65536` | Maximum buffered agent stderr chunk. |
+| `JARVIS_BOARD_FILE` | `$JARVIS_DATA_DIR/board.md` | Work board shown at `/board` and maintained by `tools/board.py`. Set the same value for agents that run the script. |
+| `JARVIS_PYTHON_EXECUTABLE` | `python3` | Interpreter that runs `tools/board.py refresh` for the board's resync button. Refreshing also needs an authenticated `gh` on the service's `PATH`. |
 
 The installed service explicitly sets `JARVIS_AGENT_BACKEND=worker`; the Copilot CLI is not a production prerequisite. If choosing `auto` or `cli`, verify the executable and its authentication separately.
 

@@ -68,6 +68,7 @@ const migrations = [
      UNIQUE(task_id, kind, access, pattern)
    );`,
   `ALTER TABLE repositories ADD COLUMN kind TEXT NOT NULL DEFAULT 'checkout' CHECK (kind IN ('checkout', 'quick'));`,
+  `ALTER TABLE tasks ADD COLUMN allow_all INTEGER NOT NULL DEFAULT 0;`,
 ];
 
 interface RepositoryRow {
@@ -79,6 +80,7 @@ interface TaskRow {
   id: string; repository_id: string; session_id: string; state: TaskState; created_at: string;
   updated_at: string; stopped_by: string | null; stopped_at: string | null; exit_code: number | null;
   model_id: string; origin: Task['origin']; client_conversation_id: string | null; agent_session_id: string | null;
+  allow_all: number;
 }
 
 interface EventRow {
@@ -184,6 +186,10 @@ export class Store {
 
   setAgentSessionId(id: string, agentSessionId: string): void {
     this.db.prepare('UPDATE tasks SET agent_session_id = ? WHERE id = ?').run(agentSessionId, id);
+  }
+
+  setAllowAll(id: string, enabled: boolean): void {
+    this.db.prepare('UPDATE tasks SET allow_all = ? WHERE id = ?').run(enabled ? 1 : 0, id);
   }
 
   addApprovalRule(taskId: string, rule: ApprovalRule): void {
@@ -324,5 +330,6 @@ function mapTask(row: TaskRow): Task {
   return { id: row.id, repositoryId: row.repository_id, sessionId: row.session_id, origin: row.origin,
     clientConversationId: row.client_conversation_id, state: row.state,
     createdAt: row.created_at, updatedAt: row.updated_at, stoppedBy: row.stopped_by,
-    stoppedAt: row.stopped_at, exitCode: row.exit_code, modelId: row.model_id, agentSessionId: row.agent_session_id };
+    stoppedAt: row.stopped_at, exitCode: row.exit_code, modelId: row.model_id, agentSessionId: row.agent_session_id,
+    allowAll: row.allow_all === 1 };
 }

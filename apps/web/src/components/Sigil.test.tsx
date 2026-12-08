@@ -1,6 +1,7 @@
 import { render } from '@testing-library/react';
 import { afterEach, expect, test, vi } from 'vitest';
 import { EARTH_ORBIT_PERIOD_SECONDS } from '../virtualWindowMotion';
+import { setPointerBackgroundEnabled } from '../motion';
 import { AmbientSigil } from './Sigil';
 
 const { setView, setHorizonDebug, createVirtualWindowRenderer } = vi.hoisted(() => {
@@ -74,6 +75,28 @@ test('keeps the earth orbit anchored to GMT wall-clock time across remounts', ()
 
   expect(firstOrbitPhase).toBe(expectedOrbitPhase);
   expect(secondOrbitPhase).toBe(expectedOrbitPhase);
+});
+
+test('ignores the mouse pointer unless mouse parallax is enabled', () => {
+  window.localStorage.setItem('jarvis.motionBackground.enabled', '1');
+  vi.stubGlobal('requestAnimationFrame', vi.fn((callback: FrameRequestCallback) => {
+    animationFrame = callback;
+    return 1;
+  }));
+  vi.stubGlobal('cancelAnimationFrame', vi.fn());
+  vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true })));
+  const viewAfterPointerAt = (time: number) => {
+    window.dispatchEvent(new MouseEvent('pointermove', { clientX: 0, clientY: 0 }));
+    for (let frame = 1; frame <= 30; frame++) animationFrame?.(time + frame * 16);
+    const [yaw, pitch] = setView.mock.calls.at(-1)!;
+    return Math.hypot(yaw, pitch);
+  };
+
+  const mount = render(<AmbientSigil />);
+  expect(viewAfterPointerAt(0)).toBeLessThan(0.001);
+  setPointerBackgroundEnabled(true);
+  expect(viewAfterPointerAt(1000)).toBeGreaterThan(0.05);
+  mount.unmount();
 });
 
 test('moves the virtual window on the first tilt after calibration', () => {

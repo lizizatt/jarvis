@@ -69,8 +69,11 @@ This folder is a disposable Jarvis sandbox. It is deleted when the user deletes 
   into ~/.copilot/skills or emptying the trash. Do that work in place.
 - Never leave anything the user wants to keep only in this folder. Say where you put it.
 - If the request is ambiguous, stop and ask. The user replies in this chat.
-- Anything outside this folder needs the user's approval. Prefer one clear command
-  over a chain, and say why you need it, so the approval card is easy to judge.
+- Reading is pre-approved almost everywhere: files, searches, read-only shell commands
+  such as cat, grep, rg, git log/diff/show and gh pr view/list. Look things up freely.
+- Writing outside this folder, running other programs and fetching links the user did
+  not give need the user's approval. Prefer one clear command over a chain, and say
+  why you need it, so the approval card is easy to judge.
 - If the user denies a request, say what you were trying to do and ask how to proceed.
 ```
 
@@ -90,13 +93,14 @@ Each request is classified once, in order. The first matching rule wins.
 | --- | --- | --- | --- |
 | 1 | Force push, in any form listed in the CLI backend doc | Reject, `policy_denial` event | Reject |
 | 2 | File edit, create or delete where every path resolves inside the sandbox | Allow, logged as `auto: sandbox` | Ask |
-| 3 | File read inside the sandbox, a skill directory, or the wiki | Not requested; the CLI reads these itself | Allow (read-only) |
+| 3 | File read or search anywhere, unless a path looks like a secret (see the read-only check) | Allow, logged as `auto: read-only` | Same |
 | 4 | Shell command that passes the sandbox check below | Allow, logged as `auto: sandbox` | Ask |
+| 4a | Shell command that passes the read-only check below | Allow, logged as `auto: read-only` | Same |
 | 5 | URL fetch of a URL that appears verbatim in a user message | Allow, logged | Ask |
 | 6 | Matches an "Allow for this chat" rule the user granted | Allow, logged as `auto: rule` | Same |
-| 7 | Anything else: paths outside the sandbox, other shell commands, other URLs, MCP tools | Ask | Ask, or allow if the task's Allow all is on |
+| 7 | Anything else: writes outside the sandbox, other shell commands, other URLs, secret reads, MCP tools | Ask | Ask, or allow if the task's Allow all is on |
 
-Quick chats have no Allow all toggle. The user asked for every outside action to be checked.
+Quick chats have no Allow all toggle. Reads run freely; every write outside the sandbox is checked.
 
 Paths are resolved one component at a time with `realpath` (new files keep their nonexistent tail), so symlinks out of the sandbox count as outside. A tool might instead apply `..` lexically, so a path must be inside under both readings.
 
@@ -114,6 +118,20 @@ A shell command cannot be proven to stay inside a folder. The check is deliberat
 Interpreters (`python3`, `node`, `bash script.sh`, `make`) always ask, because the check cannot see what they do. The approval card says so.
 
 The check is a convenience filter. It is not a security boundary: an auto-allowed command can only be one of the listed programs acting on sandbox paths.
+
+### Read-only check for shell commands
+
+A segment that fails the sandbox check is auto-allowed anywhere, in quick chats and repository tasks, if it only reads:
+
+- The program is `ls`, `cat`, `head`, `tail`, `wc`, `grep`, `rg`, `find`, `file`, `stat`, `du`, `df`, `pwd`, `echo`, `printf`, `sort` (without `-o`), `uniq` (without an output file), `cut`, `tr`, `nl`, `diff`, `cmp`, `comm`, `basename`, `dirname`, `realpath`, `readlink`, `which`, `whoami`, `id`, `date` (without `--set`), `uname`, `hostname` (without an argument), `tree` (without `-o`), `jq`, `sha256sum`, `md5sum`, `column`, `ps`, `true` or `cd`; the `find`, `rg` and `sort` limits of the sandbox check still apply.
+- `git` runs only a read subcommand (`status`, `log`, `show`, `diff`, `blame`, `rev-parse`, `ls-files`, `grep` and similar; `branch`, `tag`, `remote`, `stash`, `worktree`, `reflog` and `config` only in their listing forms). Global options other than `-C`, `--no-pager`, `--git-dir=` and `--work-tree=` ask, because `-c` can run programs. `--output` and `--ext-diff` ask.
+- `gh` runs `pr view|list|status|checks|diff`, `issue view|list|status`, `repo|run|release|workflow view|list`, `label list`, `auth status`, `search`, or `gh api` with GET and no fields. `--web` asks.
+- Or it starts with a trusted read-only prefix: `python3 <board tool> age|path|jira`.
+- No redirection except to `/dev/null`.
+- No argument, glued option value or the working directory looks like a secret: `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config/gh`, `~/.config/jarvis`, `~/.atlassian_token`, `~/.netrc`, `~/.git-credentials`, browser profiles, keyrings, VS Code and Copilot session storage, `.env*`, `id_rsa`-style keys and `*.pem|key|p12|pfx`. An unquoted glob in a path asks, since it could expand into one of these.
+- A recursive search (`rg`, `find`, `tree`, `du`, `grep -r`, `ls -R`) rooted at `~` or one of its ancestors asks.
+
+A `cd` updates the working directory for the rest of the chain, for both checks. URL fetches are not part of this: an arbitrary fetch could carry what was read to another host, so fetches still need a link the user gave.
 
 ### Approval card
 
@@ -236,5 +254,5 @@ Recorded 2026-11-04:
 2. **GNOME dispatch.** The top-bar entry dispatches without opening or focusing a window. Follow-ups, questions and approvals happen in the web UI.
 3. **Skills.** "The usual shared skills" includes `~/.claude/skills`.
 4. **Wiki.** Quick chats can read the work wiki.
-5. **Reads outside the sandbox ask.** Only the sandbox, skill directories and the wiki are read automatically. "Allow for this chat" covers a folder once granted. Revisit if the taps become a burden.
+5. **Reads outside the sandbox ask.** Superseded 2026-11-09: reads run freely everywhere except likely secrets, in quick chats and repository tasks; writes still ask. See the read-only check.
 6. **Shell list.** The program list in the sandbox check stands as written.

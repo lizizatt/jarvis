@@ -51,10 +51,10 @@ describe('quick chats', () => {
     expect(listed[0].sizeBytes).toBeGreaterThan(0);
   });
 
-  it('allows sandbox work, asks for anything outside, and tracks the shell directory', async () => {
+  it('allows sandbox work and reads, asks for writes outside, and tracks the shell directory', async () => {
     const env = await setup();
     const chat = await create(env.app, [
-      'SHELL ls -la', 'WRITE $CWD/notes.txt', `WRITE ${env.outside}/x.txt`, `SHELL cd ${env.outside}`, 'SHELL ls',
+      'SHELL ls -la', 'WRITE $CWD/notes.txt', `WRITE ${env.outside}/x.txt`, `SHELL cd ${env.outside}`, 'SHELL mkdir y',
     ].join('\n'));
     const first = await pendingQuestion(env.app, chat.task.id, 1);
     expect(first.payload).toMatchObject({ toolKind: 'edit', reason: expect.stringContaining('Writes outside the sandbox') });
@@ -62,22 +62,18 @@ describe('quick chats', () => {
     expect(listed.pendingApprovals).toBe(1);
     await answer(env.app, chat.task.id, String(first.payload.questionId), 'deny');
 
-    const cd = await pendingQuestion(env.app, chat.task.id, 2);
-    expect(cd.payload).toMatchObject({ command: `cd ${env.outside}` });
-    await answer(env.app, chat.task.id, String(cd.payload.questionId), 'once');
-
-    const ls = await pendingQuestion(env.app, chat.task.id, 3);
-    expect(ls.payload).toMatchObject({ command: 'ls', reason: 'The shell is not in the sandbox' });
-    await answer(env.app, chat.task.id, String(ls.payload.questionId), 'once');
+    const mkdir = await pendingQuestion(env.app, chat.task.id, 2);
+    expect(mkdir.payload).toMatchObject({ command: 'mkdir y', reason: 'Runs `mkdir`, which may change something' });
+    await answer(env.app, chat.task.id, String(mkdir.payload.questionId), 'once');
     await waitForState(env.app, chat.task.id, 'completed');
 
     const approvals = (await eventsOf(env.app, chat.task.id)).filter((event) => event.kind === 'approval').map((event) => event.payload);
-    expect(approvals.map((approval) => [approval.command ?? approval.paths, approval.by, approval.decision])).toEqual([
-      ['ls -la', 'policy', 'allow'],
-      [[join(chat.path, 'notes.txt')], 'policy', 'allow'],
-      [undefined, 'user', 'deny'],
-      [undefined, 'user', 'allow'],
-      [undefined, 'user', 'allow'],
+    expect(approvals.map((approval) => [approval.command ?? approval.paths, approval.by, approval.decision, approval.auto])).toEqual([
+      ['ls -la', 'policy', 'allow', 'sandbox'],
+      [[join(chat.path, 'notes.txt')], 'policy', 'allow', 'sandbox'],
+      [undefined, 'user', 'deny', undefined],
+      [`cd ${env.outside}`, 'policy', 'allow', 'read-only'],
+      [undefined, 'user', 'allow', undefined],
     ]);
   });
 

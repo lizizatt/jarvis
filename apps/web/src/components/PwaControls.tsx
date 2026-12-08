@@ -1,14 +1,16 @@
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
-import { Bell, Compass, Download, Settings as SettingsIcon, X } from 'lucide-react';
+import { Bell, Compass, Download, MousePointer2, Settings as SettingsIcon, X } from 'lucide-react';
 import { api } from '../api';
 import {
   announceMotionPermission,
   getMotionPermissionState,
   isMotionBackgroundEnabled,
+  isPointerBackgroundEnabled,
   requestMotionPermission,
   setMotionBackgroundEnabled,
+  setPointerBackgroundEnabled,
   type MotionPermissionState
 } from '../motion';
 import { SIGIL_FRAME_RATE_OPTIONS, getSigilFrameRate, setSigilFrameRate } from '../renderSettings';
@@ -36,6 +38,7 @@ export function PwaControls() {
   const [notifications, setNotifications] = useState<NotificationPermission>(() => typeof Notification === 'undefined' ? 'denied' : Notification.permission);
   const [motionPermission, setMotionPermission] = useState<MotionPermissionState>(() => getMotionPermissionState());
   const [motionEnabled, setMotionEnabled] = useState(() => isMotionBackgroundEnabled());
+  const [pointerEnabled, setPointerEnabled] = useState(() => isPointerBackgroundEnabled());
   const [message, setMessage] = useState('');
   const [frameRate, setFrameRate] = useState(() => getSigilFrameRate());
   const [frostBlur, setFrostBlurState] = useState(() => getFrostBlur());
@@ -99,6 +102,7 @@ export function PwaControls() {
       <div className="setting-row"><div><strong>Install Jarvis</strong><p>{iosInstallHint ? 'On iPhone/iPad: Share → Add to Home Screen.' : 'Keep it in your app launcher for quick access.'}</p></div><button className="button secondary" onClick={() => void install()} disabled={!installPrompt}><Download size={17} />{installPrompt ? 'Install' : 'Installed'}</button></div>
       <div className="setting-row"><div><strong>Work alerts</strong><p>Questions, task results, and PR updates.</p></div><button className="button secondary" onClick={() => void enablePush()} disabled={notifications === 'granted'}><Bell size={17} />{notifications === 'granted' ? 'Enabled' : 'Enable'}</button></div>
       <div className="setting-row"><div><strong>Motion background</strong><p>{motionPermission === 'unsupported' ? 'Not available in this browser.' : 'Allow motion sensors so the starfield follows device rotation.'}</p></div><button className="button secondary" onClick={() => void toggleMotion()} disabled={motionPermission === 'unsupported'}><Compass size={17} />{motionEnabled ? 'Disable' : 'Enable'}</button></div>
+      <div className="setting-row"><div><strong>Mouse parallax</strong><p>Let the starfield follow the mouse pointer.</p></div><button className="button secondary" onClick={() => { setPointerEnabled(!pointerEnabled); setPointerBackgroundEnabled(!pointerEnabled); }}><MousePointer2 size={17} />{pointerEnabled ? 'Disable' : 'Enable'}</button></div>
       <div className="setting-row"><div><strong>Animation frame rate</strong><p>Cap how often the digital window redraws. Lower saves battery.</p></div><label className="sr-only" htmlFor="frame-rate">Animation frame rate</label><select id="frame-rate" value={frameRate} onChange={(event) => { const fps = Number(event.currentTarget.value); setFrameRate(fps); setSigilFrameRate(fps); }}>{SIGIL_FRAME_RATE_OPTIONS.map((fps) => <option key={fps} value={fps}>{fps} fps</option>)}</select></div>
       <div className="setting-row"><div><strong>Motion smoothing</strong><p>Adjust local low-pass filter duration for digital window motion input.</p></div><div className="frost-control"><input type="range" id="motion-lpf" aria-label="Motion smoothing" min={MOTION_LPF_TAU_MIN} max={MOTION_LPF_TAU_MAX} step={1} value={motionLpfTauMs} onChange={(event) => { const tau = Number(event.currentTarget.value); setMotionLpfTauMsState(tau); setMotionLpfTauMs(tau); }} /><span>{motionLpfTauMs}ms</span></div></div>
       <div className="setting-row"><div><strong>Frosting</strong><p>Blur the digital window behind repository cards and chat entries.</p></div><div className="frost-control"><input type="range" id="frost-blur" aria-label="Frosting" min={0} max={FROST_BLUR_MAX} step={1} value={frostBlur} onChange={(event) => { const px = Number(event.currentTarget.value); setFrostBlurState(px); setFrostBlur(px); }} /><span>{frostBlur}px</span></div></div>

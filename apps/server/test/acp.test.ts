@@ -112,6 +112,29 @@ describe('ACP backend', () => {
     expect(events.filter((event) => event.kind === 'approval').map((event) => event.payload.by)).toEqual(['user', 'policy']);
   });
 
+  it('allow all is off by default, resolves pending requests when turned on, and still blocks force pushes', async () => {
+    const { app, repositoryId } = await setup();
+    const task = await start(app, repositoryId, 'SHELL gio trash --list\nSHELL gio trash --empty\nSHELL git push --force origin main');
+    expect(task).toMatchObject({ allowAll: false });
+    const questionId = String((await pendingQuestion(app, task.id)).payload.questionId);
+    const toggled = await app.inject({ method: 'PUT', url: `/api/tasks/${task.id}/allow-all`, payload: { enabled: true } });
+    expect(toggled.json()).toMatchObject({ allowAll: true });
+    await waitForState(app, task.id, 'completed');
+    const events = await eventsOf(app, task.id);
+    expect(events.filter((event) => event.kind === 'question')).toHaveLength(1);
+    expect(events.filter((event) => event.kind === 'approval').map((event) => event.payload)).toEqual([
+      expect.objectContaining({ questionId, decision: 'allow', by: 'policy', auto: 'allow all' }),
+      expect.objectContaining({ decision: 'allow', by: 'policy', auto: 'allow all' }),
+      expect.objectContaining({ decision: 'deny', by: 'policy' }),
+    ]);
+
+    const off = await app.inject({ method: 'PUT', url: `/api/tasks/${task.id}/allow-all`, payload: { enabled: false } });
+    expect(off.json()).toMatchObject({ allowAll: false });
+    await app.inject({ method: 'POST', url: `/api/tasks/${task.id}/messages`, payload: { prompt: 'SHELL gio trash --empty' } });
+    await waitFor(async () => (await eventsOf(app, task.id)).filter((event) => event.kind === 'question').length === 2);
+    expect((await app.inject({ method: 'PUT', url: `/api/tasks/${task.id}/allow-all`, payload: {} })).statusCode).toBe(400);
+  });
+
   it('cancels pending approvals when the task is stopped', async () => {
     const { app, repositoryId } = await setup();
     const task = await start(app, repositoryId, 'HANG-ASK');

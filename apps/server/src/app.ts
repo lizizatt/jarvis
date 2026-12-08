@@ -7,6 +7,7 @@ import { existsSync } from 'node:fs';
 import { realpath, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { PushSubscription } from 'web-push';
+import { BoardRefresher, deleteBoardCard, readBoard, type CardLocation } from './board.js';
 import { Store } from './database.js';
 import { DeploymentError, DeploymentManager, type DeploymentAction } from './deployments.js';
 import { EventHub } from './events.js';
@@ -74,6 +75,40 @@ export async function createApp(config: ServerConfig): Promise<FastifyInstance> 
     vapidPublicKey: push.publicKey, terminalPersistence: 'node-pty-detached-host' }));
   app.get('/api/workers', async () => workers.list());
 
+  const boardFile = config.boardFile ?? join(config.dataDir, 'board.md');
+  const boardRefresher = config.boardScript ? new BoardRefresher(boardFile, config.boardScript, config.pythonExecutable) : undefined;
+  const servedBoard = async () => {
+    const board = await readBoard(boardFile);
+    return board && { ...board, path: boardFile, tool: config.boardScript ?? null };
+  };
+  app.get('/api/board', async (_request, reply) => {
+    const board = await servedBoard();
+    return board ?? reply.code(404).send({ error: `No work board at ${boardFile}` });
+  });
+  app.post('/api/board/refresh', async (_request, reply) => {
+    if (!boardRefresher) return reply.code(501).send({ error: 'Board refresh is not configured' });
+    try { await boardRefresher.refresh(); }
+    catch (error) {
+      const detail = (error as { stderr?: string }).stderr?.trim() || (error as Error).message;
+      return reply.code(502).send({ error: `Board refresh failed: ${detail}` });
+    }
+    return (await servedBoard()) ?? reply.code(404).send({ error: `No work board at ${boardFile}` });
+  });
+  app.delete<{ Body: Partial<CardLocation> }>('/api/board/cards', async (request, reply) => {
+    const { section, column, group, card } = request.body ?? {};
+    if (typeof section !== 'string' || typeof column !== 'string' || typeof card !== 'string') {
+      return reply.code(400).send({ error: 'section, column, and card are required' });
+    }
+    if (group !== undefined && typeof group !== 'string') return reply.code(400).send({ error: 'group must be a string' });
+    try {
+      if (!await deleteBoardCard(boardFile, { section, column, group, card })) return reply.code(404).send({ error: 'Card not found; the board may have changed' });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return reply.code(404).send({ error: `No work board at ${boardFile}` });
+      throw error;
+    }
+    return servedBoard();
+  });
+
   const quickRoot = join(config.dataDir, 'quick-chats');
   await sweepQuickChats(store, quickRoot);
   const quickChatSummary = async (repository: Repository) => {
@@ -81,7 +116,7 @@ export async function createApp(config: ServerConfig): Promise<FastifyInstance> 
     return { id: repository.id, name: repository.name, path: repository.path, createdAt: repository.createdAt,
       sizeBytes: await sandboxSize(repository.path),
       pendingApprovals: latest ? tasks.pendingApprovalCount(latest.id) : 0,
-      task: latest ? taskSummary(store, latest) : null };
+      task: latest ? taskSummary(store, tasks, latest) : null };
   };
   app.get('/api/quick-chats', async () => Promise.all(store.listRepositories('quick').map(quickChatSummary)));
   app.get<{ Params: IdParams }>('/api/quick-chats/:id', async (request, reply) => {
@@ -130,7 +165,7 @@ export async function createApp(config: ServerConfig): Promise<FastifyInstance> 
       const activeTask = activeTasksByRepository.get(repository.id);
       return { ...repository, previewUrl: `/previews/${repository.id}`,
         copilotActive: workers.hasWorker(repository.path),
-        activeTask: activeTask ? taskSummary(store, activeTask, eventsByTaskId.get(activeTask.id)) : null };
+        activeTask: activeTask ? taskSummary(store, tasks, activeTask, eventsByTaskId.get(activeTask.id)) : null };
     });
   });
   app.post<{ Body: { name?: string; path?: string; defaultBranch?: string | null } }>('/api/repositories', async (request, reply) => {
@@ -196,10 +231,10 @@ export async function createApp(config: ServerConfig): Promise<FastifyInstance> 
   });
 
   app.get<{ Querystring: { repositoryId?: string } }>('/api/tasks', async (request) =>
-    store.listTasks(request.query.repositoryId).map((task) => taskSummary(store, task)));
+    store.listTasks(request.query.repositoryId).map((task) => taskSummary(store, tasks, task)));
   app.get<{ Params: IdParams }>('/api/repositories/:id/tasks', async (request, reply) => {
     if (!store.getRepository(request.params.id)) return reply.code(404).send({ error: 'Repository not found' });
-    return store.listTasks(request.params.id).map((task) => taskSummary(store, task));
+    return store.listTasks(request.params.id).map((task) => taskSummary(store, tasks, task));
   });
   app.post<{ Params: IdParams; Body: { prompt?: string; modelId?: string; origin?: TaskOrigin; clientConversationId?: string } }>('/api/repositories/:id/tasks', async (request, reply) => {
     const repository = store.getRepository(request.params.id);
@@ -209,13 +244,20 @@ export async function createApp(config: ServerConfig): Promise<FastifyInstance> 
     const origin = request.body.origin === 'vscode-chat' ? 'vscode-chat' : 'jarvis-pwa';
     const clientConversationId = origin === 'vscode-chat' && request.body.clientConversationId?.trim()
       ? request.body.clientConversationId.trim() : null;
-    try { return reply.code(201).send(taskSummary(store, tasks.create(repository, request.body.prompt,
+    try { return reply.code(201).send(taskSummary(store, tasks, tasks.create(repository, request.body.prompt,
       request.body.modelId?.trim() || 'auto', { origin, clientConversationId }))); }
     catch (error) { return sendKnownError(reply, error); }
   });
   app.get<{ Params: IdParams }>('/api/tasks/:id', async (request, reply) => {
     const task = store.getTask(request.params.id);
-    return task ? taskSummary(store, task) : reply.code(404).send({ error: 'Task not found' });
+    return task ? taskSummary(store, tasks, task) : reply.code(404).send({ error: 'Task not found' });
+  });
+  app.put<{ Params: IdParams; Body: { enabled?: boolean } }>('/api/tasks/:id/allow-all', async (request, reply) => {
+    const task = store.getTask(request.params.id);
+    if (!task) return reply.code(404).send({ error: 'Task not found' });
+    if (typeof request.body?.enabled !== 'boolean') return reply.code(400).send({ error: 'enabled must be a boolean' });
+    if (!tasks.usesAcp(store.getRepository(task.repositoryId)!)) return reply.code(409).send({ error: 'This task does not use Jarvis approvals' });
+    return taskSummary(store, tasks, tasks.setAllowAll(task.id, request.body.enabled));
   });
   app.get<{ Params: IdParams; Querystring: { after?: string } }>('/api/tasks/:id/events', async (request, reply) => {
     if (!store.getTask(request.params.id)) return reply.code(404).send({ error: 'Task not found' });
@@ -229,18 +271,18 @@ export async function createApp(config: ServerConfig): Promise<FastifyInstance> 
     if (request.body?.kind === 'approval' && tasks.usesAcp(repository)) {
       const choice = approvalChoice(request.body.choice ?? request.body.prompt);
       if (!choice || !request.body.questionId?.trim()) return reply.code(400).send({ error: 'questionId and a choice of once, chat or deny are required' });
-      try { return taskSummary(store, tasks.answerApproval(task.id, request.body.questionId.trim(), choice)); }
+      try { return taskSummary(store, tasks, tasks.answerApproval(task.id, request.body.questionId.trim(), choice)); }
       catch (error) { return sendKnownError(reply, error); }
     }
     if (!request.body?.prompt?.trim()) return reply.code(400).send({ error: 'prompt is required' });
-    try { return taskSummary(store, await tasks.followUp(task, repository, request.body.prompt,
+    try { return taskSummary(store, tasks, await tasks.followUp(task, repository, request.body.prompt,
       { kind: request.body.kind?.trim() || 'follow_up', questionId: request.body.questionId?.trim() || undefined })); }
     catch (error) { return sendKnownError(reply, error); }
   });
   app.post<{ Params: IdParams; Body: { confirmed?: boolean; stoppedBy?: string } }>('/api/tasks/:id/stop', async (request, reply) => {
     if (request.body?.confirmed !== true) return reply.code(400).send({ error: 'confirmed must be true' });
     if (!store.getTask(request.params.id)) return reply.code(404).send({ error: 'Task not found' });
-    try { return taskSummary(store, await tasks.stop(request.params.id, request.body.stoppedBy?.trim() || 'user')); }
+    try { return taskSummary(store, tasks, await tasks.stop(request.params.id, request.body.stoppedBy?.trim() || 'user')); }
     catch (error) { return sendKnownError(reply, error); }
   });
   app.delete<{ Params: IdParams }>('/api/tasks/:id', async (request, reply) => {
@@ -363,11 +405,15 @@ function approvalChoice(value: string | undefined): ApprovalChoice | undefined {
   return undefined;
 }
 
-function taskSummary(store: Store, task: import('./types.js').Task, loadedEvents?: import('./types.js').TaskEvent[]): import('./types.js').Task & { title?: string; latestAction?: string } {
+function taskSummary(store: Store, tasks: TaskManager, task: import('./types.js').Task, loadedEvents?: import('./types.js').TaskEvent[]):
+  Omit<import('./types.js').Task, 'allowAll'> & { title?: string; latestAction?: string; allowAll: boolean | null } {
   const events = loadedEvents ?? store.listSummaryEventsForTasks([task.id]).get(task.id) ?? [];
   const firstMessage = events.find((event) => event.kind === 'user_message');
   const latestAction = [...events].reverse().map(eventAction).find(Boolean);
-  return { ...task, title: eventText(firstMessage?.payload), latestAction };
+  const repository = store.getRepository(task.repositoryId);
+  // null: approvals are not gated by Jarvis for this backend, so the toggle does not apply.
+  const allowAll = repository && tasks.usesAcp(repository) ? task.allowAll ?? false : null;
+  return { ...task, title: eventText(firstMessage?.payload), latestAction, allowAll };
 }
 
 function eventAction(event: import('./types.js').TaskEvent): string | undefined {

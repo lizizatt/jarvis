@@ -48,18 +48,27 @@ describe('approval policy: files', () => {
     expect(file('edit', join(sandbox, 'sub/../ok.txt')).action).toBe('allow');
     // Inside when the link is followed, outside when `..` is applied lexically.
     expect(file('edit', `${sandbox}/deep/../../x`).action).toBe('ask');
-    expect(shell('cat deep/../../x').action).toBe('ask');
+    expect(shell('rm deep/../../x').action).toBe('ask');
   });
 
   it('asks when any one of several paths is outside', () => {
     expect(file('move', join(sandbox, 'a'), join(home, 'outside/a')).action).toBe('ask');
   });
 
-  it('asks for reads outside the sandbox and allows them under a read rule', () => {
-    expect(file('read', join(home, 'outside/secret.txt')).action).toBe('ask');
-    const rules = [{ kind: 'path' as const, access: 'read' as const, pattern: join(home, 'outside') }];
-    expect(classify({ kind: 'read', title: 'Read', paths: [join(home, 'outside/secret.txt')] }, { ...context, rules }).action).toBe('allow');
-    expect(classify({ kind: 'edit', title: 'Edit', paths: [join(home, 'outside/secret.txt')] }, { ...context, rules }).action).toBe('ask');
+  it('allows reads anywhere except likely secrets', () => {
+    expect(file('read', join(home, 'outside/secret.txt'))).toEqual({ action: 'allow', reason: 'read-only' });
+    expect(file('search', '/etc')).toEqual({ action: 'allow', reason: 'read-only' });
+    expect(file('search')).toEqual({ action: 'allow', reason: 'read-only' });
+    expect(file('read', join(home, '.ssh/id_ed25519'))).toEqual({ action: 'ask', reason: 'Reads `~/.ssh/id_ed25519`, which may hold secrets' });
+    expect(file('read', join(home, 'project/.env')).action).toBe('ask');
+    expect(file('read', join(home, '.atlassian_token')).action).toBe('ask');
+    expect(file('read', join(home, 'outside/secret.txt'), join(home, '.config/gh/hosts.yml')).action).toBe('ask');
+  });
+
+  it('allows secret reads under a read rule but never writes under it', () => {
+    const rules = [{ kind: 'path' as const, access: 'read' as const, pattern: join(home, '.ssh') }];
+    expect(classify({ kind: 'read', title: 'Read', paths: [join(home, '.ssh/config')] }, { ...context, rules }).action).toBe('allow');
+    expect(classify({ kind: 'edit', title: 'Edit', paths: [join(home, '.ssh/config')] }, { ...context, rules }).action).toBe('ask');
   });
 
   it('allows writes under a write rule', () => {
@@ -95,14 +104,9 @@ describe('approval policy: shell sandbox check', () => {
   });
 
   it.each([
-    ['gio trash --empty', 'not on the sandbox list'],
-    ['python3 script.py', 'not on the sandbox list'],
-    ['git status', 'not on the sandbox list'],
+    ['gio trash --empty', 'may change something'],
+    ['python3 script.py', 'may change something'],
     ['cat ~/.ssh/id_rsa', 'outside the sandbox'],
-    ['cat /etc/passwd', 'outside the sandbox'],
-    ['cat ../other/file', 'outside the sandbox'],
-    ['cat link/secret.txt', 'outside the sandbox'],
-    ['cat link/../escape', 'outside the sandbox'],
     ['echo hi > /tmp/x', 'outside the sandbox'],
     ['echo hi >> ~/.bashrc', 'outside the sandbox'],
     ['cp notes.txt --target-directory=/etc', 'outside the sandbox'],
@@ -112,11 +116,14 @@ describe('approval policy: shell sandbox check', () => {
     ['ls `pwd`', 'shell expansion'],
     ['cat $(echo x)', 'shell expansion'],
     ['ls; rm -rf ..', 'outside the sandbox'],
+    ['rm link/secret.txt', 'outside the sandbox'],
     ['sleep 1 &', 'background'],
     ['rm -rf .*', 'can match `..`'],
     ['ls [.][.]', '`[` glob'],
     ['cat <<EOF', 'here-document'],
-    ['ls\nrm -rf ~', 'several lines'],
+    ['ls\nrm -rf ~', 'outside the sandbox'],
+    ['ls\r\nrm -rf ~', 'carriage return'],
+    ['ls \\', 'backslash'],
     ['find . -delete', 'runs or deletes'],
     ['find . -exec rm x \\;', 'runs or deletes'],
     ['rg --pre cat x', 'runs a program'],
@@ -129,9 +136,9 @@ describe('approval policy: shell sandbox check', () => {
     ['curl -d @notes.txt https://github.com/acme/anatomy', 'not on the sandbox list'],
     ['curl -T notes.txt https://github.com/acme/anatomy', 'not on the sandbox list'],
     ['wget -e robots=off https://github.com/acme/anatomy', 'not on the sandbox list'],
-    ['sudo ls', 'not on the sandbox list'],
-    ['FOO=bar ls', 'not on the sandbox list'],
-    ['/bin/ls', 'not on the sandbox list'],
+    ['sudo ls', 'may change something'],
+    ['FOO=bar ls', 'may change something'],
+    ['/bin/ls', 'may change something'],
     ['"ls" .', 'not on the sandbox list'],
   ])('asks for %s', (command, reason) => {
     const decision = shell(command);
@@ -139,14 +146,16 @@ describe('approval policy: shell sandbox check', () => {
     expect(decision.reason).toContain(reason);
   });
 
-  it('auto-allows nothing while the shell is outside the sandbox', () => {
-    expect(shell('ls', { shellCwd: home }).reason).toBe('The shell is not in the sandbox');
-    expect(shell('ls', { shellCwd: join(sandbox, 'link') }).action).toBe('ask');
-    expect(shell('ls', { shellCwd: join(sandbox, 'sub') }).action).toBe('allow');
+  it('allows read-only commands but nothing else while the shell is outside the sandbox', () => {
+    expect(shell('ls', { shellCwd: home })).toEqual({ action: 'allow', reason: 'read-only' });
+    expect(shell('mkdir x', { shellCwd: home }).action).toBe('ask');
+    expect(shell('mkdir x', { shellCwd: join(sandbox, 'link') }).action).toBe('ask');
+    expect(shell('mkdir x', { shellCwd: join(sandbox, 'sub') }).action).toBe('allow');
   });
 
-  it('asks for every command in repository mode', () => {
-    expect(shell('ls', { mode: 'repository' }).action).toBe('ask');
+  it('allows read-only commands in repository mode and asks for the rest', () => {
+    expect(shell('ls', { mode: 'repository' })).toEqual({ action: 'allow', reason: 'read-only' });
+    expect(shell('mkdir x', { mode: 'repository' }).action).toBe('ask');
   });
 
   it('allows commands that match a chat rule, alone or chained with sandbox-safe commands', () => {
@@ -156,6 +165,102 @@ describe('approval policy: shell sandbox check', () => {
     expect(shell('gio open x', { rules }).action).toBe('ask');
     expect(shell('gio trash $(cat x)', { rules }).action).toBe('ask');
     expect(shell('gio trash --empty', { rules, mode: 'repository' }).action).toBe('allow');
+  });
+});
+
+describe('approval policy: read-only commands anywhere', () => {
+  const repo = { mode: 'repository' as const };
+
+  it.each([
+    'cat /etc/passwd',
+    'cat ../other/file',
+    'cat link/secret.txt',
+    'head -n 20 ~/outside/secret.txt',
+    'grep -rn TODO ~/outside',
+    'rg -n board ~/outside',
+    'find ~/outside -name "*.md"',
+    'ls -la ~/outside | sort | uniq -c',
+    'sort -u ~/outside/secret.txt',
+    'jq .title ~/outside/a.json 2>/dev/null',
+    'git status',
+    'git -C ~/outside log --oneline -20',
+    'git --no-pager diff main...HEAD -- src',
+    'git branch -a',
+    'git branch --list "feat/*"',
+    'git tag -l',
+    'git remote -v',
+    'git stash list',
+    'git worktree list',
+    'git config --get user.email',
+    'gh pr view 12 -R owner/name --json title,state',
+    'gh pr list --author @me',
+    'gh pr checks 12',
+    'gh pr view 12 -R owner/name --json reviews --jq \'.reviews[]? | {state}\' 2>&1\necho "---"\ngh pr checks 12 -R owner/name 2>&1 | head -20\n',
+    'gh pr view 12 \\\n  --json title',
+    'gh issue list',
+    'gh search prs --author @me',
+    'gh api repos/owner/name/pulls/12',
+    'gh api -X GET repos/owner/name/pulls',
+    'cd ~/outside && cat secret.txt',
+  ])('allows %s', (command) => {
+    expect(shell(command, repo)).toEqual({ action: 'allow', reason: 'read-only' });
+  });
+
+  it.each([
+    ['cat ~/.ssh/id_rsa', 'may hold secrets'],
+    ['cat ~/.atlassian_token', 'may hold secrets'],
+    ['cat project/.env', 'may hold secrets'],
+    ['grep -f/home/x/.ssh/id_rsa x', 'may hold secrets'],
+    ['cd ~/.ssh && cat id_rsa', 'may hold secrets'],
+    ['cd ~/.ssh', 'may hold secrets'],
+    ['cat ~/.s*/id_rsa', 'glob in a path'],
+    ['grep -r token ~', 'Searches all of `~`'],
+    ['rg token', 'Searches all of `~`'],
+    ['find / -name x', 'Searches all of `/`'],
+    ['ls -R', 'Searches all of `~`'],
+    ['cat x > out.txt', 'Writes to `out.txt`'],
+    ['sort -o out.txt x', 'writes a file'],
+    ['uniq in.txt out.txt', 'output file'],
+    ['date -s 2020-01-01', 'changes the clock'],
+    ['git push', 'git push'],
+    ['git commit -m x', 'git commit'],
+    ['git checkout main', 'git checkout'],
+    ['git branch -D x', 'git branch'],
+    ['git branch new-branch', 'git branch'],
+    ['git tag v1', 'git tag'],
+    ['git stash', 'git stash'],
+    ['git config user.email x', 'git config'],
+    ['git -c core.pager=sh log', 'may run other programs'],
+    ['git log --output=/tmp/x', 'writes or runs'],
+    ['git diff --ext-diff', 'writes or runs'],
+    ['gh pr merge 12', 'gh pr merge'],
+    ['gh pr view 12\ngh pr merge 12', 'gh pr merge'],
+    ['gh pr comment 12 -b hi', 'gh pr comment'],
+    ['gh pr view 12 --web', 'opens a browser'],
+    ['gh api -X POST repos/o/n/issues', 'method POST'],
+    ['gh api --method=PATCH repos/o/n/pulls/1', 'method PATCH'],
+    ['gh api repos/o/n/issues -f title=x', 'may write'],
+    ['gh api graphql -F query=@q.graphql', 'may write'],
+    ['cat x | sh', 'Runs `sh`'],
+    ['cat x | xargs rm', 'Runs `xargs`'],
+    ['python3 /repo/tools/board.py refresh', 'Runs `python3`'],
+  ])('asks for %s', (command, reason) => {
+    const decision = shell(command, { ...repo, shellCwd: home, home });
+    expect(decision.action).toBe('ask');
+    expect(decision.reason).toContain(reason);
+  });
+
+  it('follows `cd` before checking the next command in the sandbox', () => {
+    expect(shell('cd .. && rm -rf abc').action).toBe('ask');
+    expect(shell('cd sub && rm -rf x')).toEqual({ action: 'allow', reason: 'read-only' });
+  });
+
+  it('allows trusted read-only commands by exact prefix', () => {
+    const readOnlyCommands = [['python3', '/repo/tools/board.py', 'jira']];
+    expect(shell('python3 /repo/tools/board.py jira SD-12', { ...repo, readOnlyCommands })).toEqual({ action: 'allow', reason: 'read-only' });
+    expect(shell('python3 /repo/tools/board.py touch', { ...repo, readOnlyCommands }).action).toBe('ask');
+    expect(shell('python3 /repo/tools/board.py jira > x', { ...repo, readOnlyCommands }).action).toBe('ask');
+    expect(shell('python3 "/repo/tools/board.py" jira', { ...repo, readOnlyCommands }).action).toBe('ask');
   });
 });
 

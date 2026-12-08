@@ -6,7 +6,7 @@ import { TaskStatusBadge } from './Status';
 import { PendingApprovals, Timeline } from './Timeline';
 import type { TaskSummary } from '../types';
 
-export function TaskPanel({ task: initialTask, onTaskChange, pinApprovals = false }: { task: TaskSummary; onTaskChange: (task: TaskSummary) => void; pinApprovals?: boolean }) {
+export function TaskPanel({ task: initialTask, onTaskChange, pinApprovals = false, enterSends = false }: { task: TaskSummary; onTaskChange: (task: TaskSummary) => void; pinApprovals?: boolean; enterSends?: boolean }) {
   const [task, setTask] = useState(initialTask);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState('');
@@ -59,6 +59,18 @@ export function TaskPanel({ task: initialTask, onTaskChange, pinApprovals = fals
     if (await send(input)) form.reset();
   }
 
+  function handleComposerKeyDown(event: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (!enterSends || event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
+    event.preventDefault();
+    event.currentTarget.form?.requestSubmit();
+  }
+
+  async function toggleAllowAll(enabled: boolean) {
+    setSendError('');
+    try { const updated = await api.setAllowAll(task.id, enabled); setTask(updated); onTaskChange(updated); }
+    catch (error) { setSendError(error instanceof Error ? error.message : 'Unable to change approvals'); }
+  }
+
   async function stop() {
     if (!confirm('Stop this task and all processes it started?')) return;
     const stopping = { ...task, status: 'stopping' as const };
@@ -82,7 +94,8 @@ export function TaskPanel({ task: initialTask, onTaskChange, pinApprovals = fals
     <div className="task-composer">
       {pinApprovals && <PendingApprovals events={events} onAnswer={send} disabled={sending} />}
       {sendError && <p className="form-error" role="alert">{sendError}</p>}
-      <form onSubmit={submit}><label className="sr-only" htmlFor="follow-up">Follow-up message</label><textarea id="follow-up" name="message" rows={2} placeholder={task.status === 'stopping' ? 'Task is stopping…' : 'Send a follow-up…'} disabled={sending || task.status === 'stopping'} /><button className="icon-button send" type="submit" aria-label="Send message" disabled={sending || task.status === 'stopping'}><Send /></button></form>
+      <form onSubmit={submit}><label className="sr-only" htmlFor="follow-up">Follow-up message</label><textarea id="follow-up" name="message" rows={2} onKeyDown={handleComposerKeyDown} enterKeyHint={enterSends ? 'send' : undefined} placeholder={task.status === 'stopping' ? 'Task is stopping…' : 'Send a follow-up…'} disabled={sending || task.status === 'stopping'} /><button className="icon-button send" type="submit" aria-label="Send message" disabled={sending || task.status === 'stopping'}><Send /></button></form>
+      {typeof task.allowAll === 'boolean' && <label className="allow-all" title="Approve every request in this chat except ones policy always blocks, such as force pushes"><input type="checkbox" checked={task.allowAll} onChange={(event) => void toggleAllowAll(event.currentTarget.checked)} data-testid="allow-all" />Allow all</label>}
       {active && <button className="button stop" onClick={stop} disabled={task.status === 'stopping'} data-testid="stop-task"><Square size={15} />{task.status === 'stopping' ? 'Stopping…' : 'Stop agent'}</button>}
     </div>
   </section>;

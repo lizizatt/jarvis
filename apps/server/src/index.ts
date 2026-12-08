@@ -43,6 +43,9 @@ const config: ServerConfig = {
   quickChatReadableDirs: pathList(process.env.JARVIS_QUICK_CHAT_READABLE_DIRS, ['.copilot/skills', '.agents/skills', '.claude/skills']),
   quickChatInstructionDirs: pathList(process.env.JARVIS_QUICK_CHAT_INSTRUCTION_DIRS, ['.copilot/instructions']),
   quickChatClaudeSkillsDir: resolve(process.env.JARVIS_QUICK_CHAT_CLAUDE_SKILLS_DIR || join(homedir(), '.claude/skills')),
+  boardFile: resolve(process.env.JARVIS_BOARD_FILE || join(dataDir, 'board.md')),
+  boardScript: join(repositoryRoot, 'tools/board.py'),
+  pythonExecutable: process.env.JARVIS_PYTHON_EXECUTABLE || 'python3',
 };
 
 function pathList(value: string | undefined, homeRelativeDefaults: string[]): string[] {

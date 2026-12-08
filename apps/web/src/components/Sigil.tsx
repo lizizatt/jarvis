@@ -2,9 +2,11 @@ import { useEffect, useRef } from 'react';
 import {
   MOTION_BACKGROUND_EVENT,
   MOTION_PERMISSION_EVENT,
+  POINTER_BACKGROUND_EVENT,
   announceMotionPermission,
   getMotionPermissionState,
   isMotionBackgroundEnabled,
+  isPointerBackgroundEnabled,
   requestMotionPermission,
   setMotionBackgroundEnabled
 } from '../motion';
@@ -79,6 +81,7 @@ export function AmbientSigil() {
     const target = { x: 0, y: 0 };
     const targetPan = { x: 0, y: 0 };
     let motionEnabled = isMotionBackgroundEnabled() || horizonDebug;
+    let pointerEnabled = isPointerBackgroundEnabled();
     let pointerActive = false;
     const current = { x: 0, y: 0 };
     const currentPan = { x: 0, y: 0 };
@@ -213,7 +216,7 @@ export function AmbientSigil() {
     }
 
     const onPointerMove = (event: PointerEvent) => {
-      if (!motionEnabled || (lastSensorUpdate && performance.now() - lastSensorUpdate < 1500)) return;
+      if (!motionEnabled || !pointerEnabled || (lastSensorUpdate && performance.now() - lastSensorUpdate < 1500)) return;
       const x = (event.clientY / window.innerHeight) * 2 - 1;
       const y = (event.clientX / window.innerWidth) * 2 - 1;
       pointerActive = true;
@@ -225,6 +228,11 @@ export function AmbientSigil() {
 
     const onPointerLeave = () => {
       pointerActive = false;
+    };
+
+    const onPointerBackgroundChange = (event: Event) => {
+      pointerEnabled = Boolean((event as CustomEvent<boolean>).detail);
+      if (!pointerEnabled) pointerActive = false;
     };
 
     const requestFromGesture = () => {
@@ -277,6 +285,7 @@ export function AmbientSigil() {
     if (motionEnabled && (horizonDebug || getMotionPermissionState() === 'granted')) ensureOrientationListener();
     window.addEventListener(MOTION_PERMISSION_EVENT, onPermissionChange as EventListener);
     window.addEventListener(MOTION_BACKGROUND_EVENT, onMotionBackgroundChange as EventListener);
+    window.addEventListener(POINTER_BACKGROUND_EVENT, onPointerBackgroundChange as EventListener);
     window.addEventListener('pointerdown', requestFromGesture, { once: true, passive: true });
     window.addEventListener('pointermove', onPointerMove, { passive: true });
     document.documentElement.addEventListener('pointerleave', onPointerLeave, { passive: true });
@@ -344,6 +353,7 @@ export function AmbientSigil() {
       window.removeEventListener('resize', onResize);
       window.removeEventListener(MOTION_PERMISSION_EVENT, onPermissionChange as EventListener);
       window.removeEventListener(MOTION_BACKGROUND_EVENT, onMotionBackgroundChange as EventListener);
+      window.removeEventListener(POINTER_BACKGROUND_EVENT, onPointerBackgroundChange as EventListener);
       window.removeEventListener(SIGIL_FRAME_RATE_EVENT, onFrameRateChange as EventListener);
       window.removeEventListener(MOTION_LPF_TAU_EVENT, onMotionLpfTauChange as EventListener);
       renderer?.dispose();
