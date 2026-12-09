@@ -49,6 +49,8 @@ const config: ServerConfig = {
   pythonExecutable: process.env.JARVIS_PYTHON_EXECUTABLE || 'python3',
   voiceSources: parseVoiceSources(process.env.JARVIS_VOICE_SOURCES),
   voiceModel: process.env.JARVIS_VOICE_MODEL ?? 'claude-haiku-4.5',
+  voiceTtsVoice: process.env.JARVIS_VOICE_TTS_VOICE || undefined,
+  voiceConversionDir: process.env.JARVIS_VOICE_CONVERSION_DIR ? resolve(process.env.JARVIS_VOICE_CONVERSION_DIR) : undefined,
 };
 
 function pathList(value: string | undefined, homeRelativeDefaults: string[]): string[] {

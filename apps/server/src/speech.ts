@@ -1,4 +1,7 @@
-import type { PcmAudio } from './wav.js';
+import { randomUUID } from 'node:crypto';
+import { readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { decodeWav, encodeWav, type PcmAudio } from './wav.js';
 
 export interface SpeechEngine {
   transcribe(samples16k: Float32Array): Promise<string>;
@@ -11,6 +14,7 @@ export interface LocalSpeechOptions {
   ttsModel: string;
   ttsVoice: string;
   ttsSpeed: number;
+  conversionSpoolDir?: string;
 }
 
 type Transcriber = (audio: Float32Array, options?: Record<string, unknown>) => Promise<{ text: string } | { text: string }[]>;
@@ -39,9 +43,32 @@ export function localSpeechEngine(options: LocalSpeechOptions): SpeechEngine {
     },
     synthesize: async (text) => {
       const audio = await (await loadSynthesizer()).generate(text, { voice: options.ttsVoice, speed: options.ttsSpeed });
-      return { samples: audio.audio, sampleRate: audio.sampling_rate };
+      const speech = { samples: audio.audio, sampleRate: audio.sampling_rate };
+      return options.conversionSpoolDir ? convertVoice(options.conversionSpoolDir, speech) : speech;
     },
   };
+}
+
+const CONVERSION_TIMEOUT_MS = 60_000;
+
+// Hands <id>.dry.wav to an external voice converter watching the spool and waits for <id>.wav or <id>.error.
+export async function convertVoice(spoolDir: string, speech: PcmAudio, timeoutMs = CONVERSION_TIMEOUT_MS): Promise<PcmAudio> {
+  const base = join(spoolDir, randomUUID());
+  await writeFile(`${base}.dry.wav.part`, encodeWav(speech));
+  await rename(`${base}.dry.wav.part`, `${base}.dry.wav`);
+  const deadline = Date.now() + timeoutMs;
+  try {
+    while (Date.now() < deadline) {
+      const converted = await readFile(`${base}.wav`).catch(() => undefined);
+      if (converted) return decodeWav(converted);
+      const failure = await readFile(`${base}.error`, 'utf8').catch(() => undefined);
+      if (failure !== undefined) throw new Error(`Voice conversion failed: ${failure.trim()}`);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    throw new Error('Voice conversion timed out; is the converter running?');
+  } finally {
+    await Promise.all(['.dry.wav', '.wav', '.error'].map((suffix) => rm(`${base}${suffix}`, { force: true })));
+  }
 }
 
 export class SpeechBusyError extends Error {}

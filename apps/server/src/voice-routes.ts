@@ -14,7 +14,8 @@ const MAX_UTTERANCE_CHARS = 2_000;
 
 export function registerVoiceRoutes(app: FastifyInstance, config: ServerConfig, jarvisState: () => unknown): VoiceAssistant {
   const speech = scheduleSpeech(config.voiceSpeech ?? localSpeechEngine({ cacheDir: join(config.dataDir, 'voice-models'),
-    sttModel: 'onnx-community/whisper-base.en', ttsModel: 'onnx-community/Kokoro-82M-v1.0-ONNX', ttsVoice: 'bm_lewis', ttsSpeed: 0.95 }));
+    sttModel: 'onnx-community/whisper-base.en', ttsModel: 'onnx-community/Kokoro-82M-v1.0-ONNX', ttsVoice: config.voiceTtsVoice ?? 'bm_lewis', ttsSpeed: 0.95,
+    conversionSpoolDir: config.voiceConversionDir }));
   const state = async (): Promise<SourceSnapshot[]> => [
     { name: 'jarvis', ok: true, fetchedAt: new Date().toISOString(), data: jarvisState() },
     ...await Promise.all((config.voiceSources ?? []).map(fetchSource)),

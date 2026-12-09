@@ -68,6 +68,8 @@ export interface ServerConfig {
   pythonExecutable?: string;
   voiceSources?: VoiceSource[];
   voiceModel?: string;
+  voiceTtsVoice?: string;
+  voiceConversionDir?: string;
   voiceTimeoutMs?: number;
   voiceSpeech?: SpeechEngine;
 }

@@ -93,7 +93,8 @@ export function Voice() {
       sessionId.current = turn.sessionId;
       setSources(turn.sources);
       setLines((existing) => [...existing, { role: 'assistant', text: turn.reply }]);
-      if (speakRef.current && quiet === halts.current && document.visibilityState !== 'hidden') {
+      // Not document.visibilityState: some embedded browsers report a focused page as hidden.
+      if (speakRef.current && quiet === halts.current) {
         setPhase('speaking');
         await speaker.current.speak(turn.reply);
       }

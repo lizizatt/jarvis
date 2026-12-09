@@ -1,4 +1,4 @@
-import { chmod, mkdtemp, realpath, rm, stat } from 'node:fs/promises';
+import { chmod, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -6,7 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.js';
-import { scheduleSpeech, SpeechBusyError, type SpeechEngine } from '../src/speech.js';
+import { convertVoice, scheduleSpeech, SpeechBusyError, type SpeechEngine } from '../src/speech.js';
 import type { ServerConfig } from '../src/types.js';
 import { fetchSource, NO_TOOLS_ARG, parseVoiceSources, VOICE_INSTRUCTIONS, type VoiceSource } from '../src/voice.js';
 import { decodeWav, encodeWav } from '../src/wav.js';
@@ -228,6 +228,40 @@ describe('voice sources', () => {
     const result = await fetchSource({ name: 'slow', url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/` });
     server.closeAllConnections();
     expect(result).toMatchObject({ ok: false, error: 'no response within 2000 ms' });
+  });
+});
+
+describe('voice conversion spool', () => {
+  async function spool() {
+    const dir = await realpath(await mkdtemp(join(tmpdir(), 'jarvis-spool-')));
+    roots.push(dir);
+    return dir;
+  }
+  async function waitForJob(dir: string): Promise<string> {
+    for (;;) {
+      const job = (await readdir(dir)).find((name) => name.endsWith('.dry.wav'));
+      if (job) return join(dir, job.slice(0, -'.dry.wav'.length));
+      await new Promise((done) => setTimeout(done, 10));
+    }
+  }
+
+  it('hands the audio to the converter and returns its output, cleaning up the spool', async () => {
+    const dir = await spool();
+    const converted = convertVoice(dir, { samples: new Float32Array(100).fill(0.5), sampleRate: 24_000 });
+    const base = await waitForJob(dir);
+    expect(decodeWav(await readFile(`${base}.dry.wav`)).samples.length).toBe(100);
+    await writeFile(`${base}.wav`, encodeWav({ samples: new Float32Array(40), sampleRate: 40_000 }));
+    expect((await converted).sampleRate).toBe(40_000);
+    expect(await readdir(dir)).toEqual([]);
+  });
+
+  it('reports converter errors and timeouts', async () => {
+    const dir = await spool();
+    const failed = convertVoice(dir, { samples: new Float32Array(10), sampleRate: 24_000 });
+    await writeFile(`${await waitForJob(dir)}.error`, 'CUDA out of memory\n');
+    await expect(failed).rejects.toThrow('Voice conversion failed: CUDA out of memory');
+    await expect(convertVoice(dir, { samples: new Float32Array(10), sampleRate: 24_000 }, 100)).rejects.toThrow('timed out');
+    expect(await readdir(dir)).toEqual([]);
   });
 });
 
