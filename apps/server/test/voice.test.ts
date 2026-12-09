@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../src/app.js';
 import { convertVoice, scheduleSpeech, SpeechBusyError, type SpeechEngine } from '../src/speech.js';
 import type { ServerConfig } from '../src/types.js';
-import { fetchSource, NO_TOOLS_ARG, parseVoiceSources, VOICE_INSTRUCTIONS, type VoiceSource } from '../src/voice.js';
+import { fetchSource, NO_TOOLS_ARG, parseVoiceProfiles, parseVoiceSources, VOICE_INSTRUCTIONS, type VoiceSource } from '../src/voice.js';
 import { decodeWav, encodeWav } from '../src/wav.js';
 
 type App = Awaited<ReturnType<typeof createApp>>;
@@ -127,6 +127,39 @@ describe('voice turns', () => {
     expect((await post({ text: 'x'.repeat(2_001) })).statusCode).toBe(400);
     expect((await post({ text: 'SAY hi', sessionId: 7 })).statusCode).toBe(400);
     expect((await post({ text: 'SAY hi', sessionId: 'missing' })).statusCode).toBe(404);
+    expect((await post({ text: 'SAY hi', profile: 'nope' })).statusCode).toBe(400);
+    expect((await post({ text: 'SAY hi', profile: 3 })).statusCode).toBe(400);
+    expect((await post({ text: 'SAY hi', profile: 'toString' })).statusCode).toBe(400);
+  });
+
+  it('gives a configured profile its own instructions and only its sources, and pins it to the session', async () => {
+    const device = await jsonServer(() => ({ device: { headingDeg: 90 } }));
+    const profiles = { kiosk: { instructions: 'KIOSK RULES', sources: ['device'] } };
+    const env = await setup([{ name: 'device', url: device }, { name: 'other', url: device }], { voiceProfiles: profiles });
+    const response = await env.app.inject({ method: 'POST', url: '/api/voice/turns', payload: { text: 'PROMPT', profile: 'kiosk' } });
+    const first = response.json() as Turn;
+    expect(first.reply).toContain('KIOSK RULES');
+    expect(first.reply).not.toContain(VOICE_INSTRUCTIONS);
+    expect(first.reply).toContain('"headingDeg":90');
+    expect(first.sources.map((source) => source.name)).toEqual(['device']);
+    const switched = await env.app.inject({ method: 'POST', url: '/api/voice/turns', payload: { sessionId: first.sessionId, text: 'SAY hi' } });
+    expect(switched.statusCode).toBe(400);
+
+    const unconfigured = await setup([], { voiceProfiles: profiles });
+    const missing = (await unconfigured.app.inject({ method: 'POST', url: '/api/voice/turns', payload: { text: 'SAY hi', profile: 'kiosk' } })).json() as Turn;
+    expect(missing.sources).toEqual([expect.objectContaining({ name: 'device', ok: false, error: 'source is not configured' })]);
+  });
+
+  it('parses a profiles file and rejects bad profiles', () => {
+    expect(parseVoiceProfiles(undefined)).toEqual({});
+    expect(parseVoiceProfiles('{"kiosk":{"instructions":["a","b"],"sources":["device"]}}')).toEqual({
+      kiosk: { instructions: 'a\nb', sources: ['device'] },
+    });
+    expect(() => parseVoiceProfiles('[]')).toThrow('JSON object');
+    expect(() => parseVoiceProfiles('{"jarvis":{"instructions":"x"}}')).toThrow('not allowed');
+    expect(() => parseVoiceProfiles('{"bad name":{"instructions":"x"}}')).toThrow('not allowed');
+    expect(() => parseVoiceProfiles('{"kiosk":{}}')).toThrow('needs instructions');
+    expect(() => parseVoiceProfiles('{"kiosk":{"instructions":"x","sources":"device"}}')).toThrow('list of names');
   });
 });
 

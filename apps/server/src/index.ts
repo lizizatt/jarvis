@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { createApp } from './app.js';
 import { isLoopbackHost, positiveInteger } from './config.js';
 import type { ServerConfig } from './types.js';
-import { parseVoiceSources } from './voice.js';
+import { parseVoiceProfiles, parseVoiceSources } from './voice.js';
 
 const currentDirectory = dirname(fileURLToPath(import.meta.url));
 let repositoryRoot = currentDirectory;
@@ -48,6 +48,9 @@ const config: ServerConfig = {
   boardScript: join(repositoryRoot, 'tools/board.py'),
   pythonExecutable: process.env.JARVIS_PYTHON_EXECUTABLE || 'python3',
   voiceSources: parseVoiceSources(process.env.JARVIS_VOICE_SOURCES),
+  voiceProfiles: process.env.JARVIS_VOICE_PROFILES_FILE
+    ? parseVoiceProfiles(readFileSync(resolve(process.env.JARVIS_VOICE_PROFILES_FILE), 'utf8'))
+    : {},
   voiceModel: process.env.JARVIS_VOICE_MODEL ?? 'claude-haiku-4.5',
   voiceTtsVoice: process.env.JARVIS_VOICE_TTS_VOICE || undefined,
   voiceConversionDir: process.env.JARVIS_VOICE_CONVERSION_DIR ? resolve(process.env.JARVIS_VOICE_CONVERSION_DIR) : undefined,

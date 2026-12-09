@@ -28,6 +28,7 @@ The systemd services load `~/.config/jarvis/.env`. For foreground development, e
 | `JARVIS_PYTHON_EXECUTABLE` | `python3` | Interpreter that runs `tools/board.py refresh` for the board's resync button. Refreshing also needs an authenticated `gh` on the service's `PATH`. |
 | `JARVIS_VOICE_MODEL` | `claude-haiku-4.5` | Copilot CLI model for `/voice` answers. Set empty to use the CLI default. |
 | `JARVIS_VOICE_SOURCES` | unset | Comma-separated `name=url` JSON state sources for `/voice`, for example `device=http://127.0.0.1:8500/state`. See [Voice Interface](design/VOICE_INTERFACE.md#state-sources). |
+| `JARVIS_VOICE_PROFILES_FILE` | unset | JSON file of extra `/api/voice/turns` profiles: `{"<name>": {"instructions": "..." or ["line", ...], "sources": ["<source name>", ...]}}`. A turn that sends `profile: "<name>"` gets those instructions and sees only those sources; the built-in `jarvis` profile sees every source. |
 | `JARVIS_VOICE_TTS_VOICE` | `bm_lewis` | Kokoro voice for `/voice` replies. |
 | `JARVIS_VOICE_CONVERSION_DIR` | unset | Spool folder for an external voice converter. Jarvis writes `<id>.dry.wav` there and waits up to 60 s for the converter to write `<id>.wav` (or `<id>.error`). |
 

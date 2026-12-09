@@ -16,11 +16,19 @@ export function registerVoiceRoutes(app: FastifyInstance, config: ServerConfig, 
   const speech = scheduleSpeech(config.voiceSpeech ?? localSpeechEngine({ cacheDir: join(config.dataDir, 'voice-models'),
     sttModel: 'onnx-community/whisper-base.en', ttsModel: 'onnx-community/Kokoro-82M-v1.0-ONNX', ttsVoice: config.voiceTtsVoice ?? 'bm_lewis', ttsSpeed: 0.95,
     conversionSpoolDir: config.voiceConversionDir }));
-  const state = async (): Promise<SourceSnapshot[]> => [
+  const allState = async (): Promise<SourceSnapshot[]> => [
     { name: 'jarvis', ok: true, fetchedAt: new Date().toISOString(), data: jarvisState() },
     ...await Promise.all((config.voiceSources ?? []).map(fetchSource)),
   ];
-  const assistant = new VoiceAssistant({ executable: config.agentExecutable, workDir: join(config.dataDir, 'voice'),
+  const state = async (names?: readonly string[]): Promise<SourceSnapshot[]> => {
+    if (!names) return allState();
+    const fetchedAt = new Date().toISOString();
+    return Promise.all(names.map((name) => {
+      const source = config.voiceSources?.find((s) => s.name === name);
+      return source ? fetchSource(source) : { name, ok: false, fetchedAt, error: 'source is not configured' };
+    }));
+  };
+  const assistant = new VoiceAssistant({ executable: config.agentExecutable, workDir: join(config.dataDir, 'voice'), profiles: config.voiceProfiles,
     model: config.voiceModel || undefined, maxLineBytes: config.maxJsonLineBytes, timeoutMs: config.voiceTimeoutMs ?? 90_000, state });
 
   void app.register(async (scope) => {
@@ -45,13 +53,15 @@ export function registerVoiceRoutes(app: FastifyInstance, config: ServerConfig, 
   });
 
   app.get('/api/voice/state', async () => state());
-  app.post<{ Body: { sessionId?: unknown; text?: unknown } }>('/api/voice/turns', async (request, reply) => {
+  app.post<{ Body: { sessionId?: unknown; text?: unknown; profile?: unknown } }>('/api/voice/turns', async (request, reply) => {
     const text = typeof request.body?.text === 'string' ? request.body.text.trim() : '';
     const sessionId = request.body?.sessionId;
+    const profile = request.body?.profile ?? 'jarvis';
     if (!text) return reply.code(400).send({ error: 'text is required' });
     if (text.length > MAX_UTTERANCE_CHARS) return reply.code(400).send({ error: `text is longer than ${MAX_UTTERANCE_CHARS} characters` });
     if (sessionId !== undefined && sessionId !== null && typeof sessionId !== 'string') return reply.code(400).send({ error: 'sessionId must be a string' });
-    try { return await assistant.turn(sessionId || undefined, text); }
+    if (typeof profile !== 'string') return reply.code(400).send({ error: 'profile must be a string' });
+    try { return await assistant.turn(sessionId || undefined, text, profile); }
     catch (error) {
       if (error instanceof VoiceError) return reply.code(error.statusCode).send({ error: error.message });
       throw error;

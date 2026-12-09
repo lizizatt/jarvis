@@ -1,5 +1,5 @@
 import type { SpeechEngine } from './speech.js';
-import type { VoiceSource } from './voice.js';
+import type { VoiceProfile, VoiceSource } from './voice.js';
 
 export type TaskState = 'starting' | 'running' | 'stopping' | 'completed' | 'failed' | 'stopped' | 'interrupted';
 
@@ -67,6 +67,7 @@ export interface ServerConfig {
   boardScript?: string;
   pythonExecutable?: string;
   voiceSources?: VoiceSource[];
+  voiceProfiles?: Record<string, VoiceProfile>;
   voiceModel?: string;
   voiceTtsVoice?: string;
   voiceConversionDir?: string;
